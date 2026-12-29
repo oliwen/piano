@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Piano connection test</title>
+<style>
+  :root { --bg:#f6f5f1; --ink:#23262b; --dim:#666b73; --line:#d5d3cb; --card:#fff; --on:#0b7a75; --bad:#a63a24; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#191b1f; --ink:#eceae4; --dim:#a3a8b0; --line:#3a3e45; --card:#23262b; --on:#45bdb5; --bad:#f08a72; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:20px; background:var(--bg); color:var(--ink); font:17px/1.45 system-ui,sans-serif; }
+  main { max-width:1100px; margin:auto; }
+  h1 { font-size:26px; margin:0 0 4px; }
+  p { margin:0 0 14px; }
+  button { font:inherit; min-height:44px; padding:8px 18px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--ink); }
+  button.main { background:var(--on); border-color:var(--on); color:var(--bg); font-weight:600; }
+  button:disabled { opacity:.45; }
+  #status { margin:14px 0; font-weight:600; }
+  #status.bad { color:var(--bad); }
+  #status.ok { color:var(--on); }
+  #live { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin:16px 0; }
+  #live div { border-top:2px solid var(--line); padding-top:6px; }
+  #live span { display:block; color:var(--dim); font-size:15px; }
+  #live b { font-size:28px; font-variant-numeric:tabular-nums; }
+  #keys { position:relative; height:120px; margin:16px 0 22px; }
+  .key { position:absolute; top:0; border:1px solid #777; border-radius:0 0 3px 3px; }
+  .w { height:100%; background:#fff; }
+  .b { height:62%; background:#22252a; z-index:1; }
+  .key.down { background:var(--on); }
+  ul { list-style:none; padding:0; margin:0 0 20px; }
+  li { display:flex; gap:12px; align-items:center; min-height:48px; padding:6px 0; border-bottom:1px solid var(--line); }
+  li .mark { width:64px; flex:none; color:var(--dim); font-size:15px; }
+  li.done .mark { color:var(--on); font-weight:600; }
+  li .res { margin-left:auto; color:var(--dim); text-align:right; }
+  textarea { width:100%; height:150px; font:13px/1.4 ui-monospace,monospace; background:var(--card); color:var(--ink); border:1px solid var(--line); border-radius:8px; padding:8px; }
+  @media (max-width:600px) { #live { grid-template-columns:repeat(2,1fr); } li { flex-wrap:wrap; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Piano connection test</h1>
+  <p>Plug in the piano, switch it on, then connect.</p>
+  <button class="main" id="connect">Connect piano</button>
+  <div id="status" role="status">Not connected</div>
+
+  <div id="live">
+    <div><span>Last note</span><b id="note">–</b></div>
+    <div><span>How hard (1–127)</span><b id="vel">–</b></div>
+    <div><span>Keys held</span><b id="held">0</b></div>
+    <div><span>Pedal</span><b id="pedal">Up</b></div>
+  </div>
+  <div id="keys" aria-hidden="true"></div>
+
+  <ul id="checks">
+    <li data-c="ends"><span class="mark">To do</span><span>Play the lowest key, then the highest key</span><span class="res"></span></li>
+    <li data-c="touch"><span class="mark">To do</span><span>Play one key very softly, then loudly</span><span class="res"></span></li>
+    <li data-c="chord"><span class="mark">To do</span><span>Hold three keys together</span><span class="res"></span></li>
+    <li data-c="pedal"><span class="mark">To do</span><span>Press and release the pedal</span><span class="res"></span></li>
+    <li data-c="even"><span class="mark">To do</span><span>Play C D E F G upwards, as evenly as you can</span><span class="res"></span></li>
+    <li data-c="out"><span class="mark">To do</span><span>Let the page play your piano</span><span class="res"><button id="play" disabled>Play three notes</button> <button id="heard" disabled>I heard them</button></span></li>
+  </ul>
+
+  <p>If something fails, copy this report and send it to Claude.</p>
+  <textarea id="log" readonly aria-label="Test report"></textarea>
+  <p><button id="copy">Copy report</button></p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const NAMES = ['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B'];
+const noteName = n => NAMES[n % 12] + (Math.floor(n / 12) - 1);
+const held = new Set(), seen = new Set(), lines = [];
+let access, outputs = [], softest = 128, loudest = 0, pedalWasDown = false, run = [];
+
+function log(text) {
+  lines.push(text);
+  if (lines.length > 300) lines.splice(20, 1); // keep the setup lines, drop old notes
+  $('log').value = lines.join('\n');
+  $('log').scrollTop = $('log').scrollHeight;
+}
+function status(text, cls = '') { $('status').textContent = text; $('status').className = cls; }
+function pass(check, result) {
+  const li = document.querySelector(`[data-c="${check}"]`);
+  if (!li.classList.contains('done')) log(`PASS ${check} ${result || ''}`);
+  li.classList.add('done');
+  li.querySelector('.mark').textContent = 'Works';
+  if (result) li.querySelector('.res').textContent = result;
+}
+
+// 88 keys: MIDI 21 (A0) to 108 (C8), 52 of them white
+const keyEls = {};
+for (let n = 21, white = 0; n <= 108; n++) {
+  const black = [1, 3, 6, 8, 10].includes(n % 12), w = 100 / 52, el = document.createElement('div');
+  el.className = 'key ' + (black ? 'b' : 'w');
+  el.style.width = (black ? w * 0.62 : w) + '%';
+  el.style.left = (black ? white * w - w * 0.31 : white * w) + '%';
+  if (!black) white++;
+  $('keys').append(el);
+  keyEls[n] = el;
+}
+
+function noteOn(n, v, t) {
+  held.add(n); seen.add(n);
+  softest = Math.min(softest, v); loudest = Math.max(loudest, v);
+  $('note').textContent = noteName(n);
+  $('vel').textContent = v;
+  keyEls[n]?.classList.add('down');
+  log(`on  ${noteName(n)} (${n}) velocity ${v} at ${Math.round(t)} ms`);
+
+  if (seen.has(21) && seen.has(108)) pass('ends', 'All 88 keys in range');
+  if (softest <= 45 && loudest >= 85) pass('touch', `Softest ${softest}, loudest ${loudest}`);
+  if (held.size >= 3) pass('chord', `${held.size} keys at once`);
+
+  // C D E F G in any octave
+  const steps = [0, 2, 4, 5, 7];
+  if (run.length && n === run[0].n + steps[run.length]) run.push({ n, t });
+  else run = n % 12 === 0 ? [{ n, t }] : [];
+  if (run.length === 5) {
+    const gaps = run.slice(1).map((x, i) => x.t - run[i].t);
+    const mean = gaps.reduce((a, b) => a + b) / 4;
+    const off = gaps.reduce((a, g) => a + Math.abs(g - mean), 0) / 4;
+    const text = `Average drift ${Math.round(off)} ms on ${Math.round(mean)} ms notes`;
+    log(text);
+    pass('even', text);
+    run = [];
+  }
+}
+function noteOff(n) { held.delete(n); keyEls[n]?.classList.remove('down'); }
+
+function onMessage(e) {
+  const [s, a, b] = e.data;
+  if (s >= 0xF0) return; // clock and active sensing
+  const type = s & 0xF0, t = e.timeStamp || performance.now();
+  if (type === 0x90 && b > 0) noteOn(a, b, t);
+  else if (type === 0x80 || type === 0x90) noteOff(a);
+  else if (type === 0xB0 && a === 64) {
+    const down = b >= 64;
+    $('pedal').textContent = down ? 'Down' : 'Up';
+    log(`pedal ${b}`);
+    if (down) pedalWasDown = true;
+    else if (pedalWasDown) pass('pedal');
+  } else log(`other ${[...e.data].join(' ')}`);
+  $('held').textContent = held.size;
+}
+
+function refresh() {
+  const inputs = [];
+  outputs = [];
+  access.inputs.forEach(p => { if (p.state !== 'disconnected') { p.onmidimessage = onMessage; inputs.push(p.name || 'Unnamed device'); } });
+  access.outputs.forEach(p => { if (p.state !== 'disconnected') outputs.push(p); });
+  $('play').disabled = !outputs.length;
+  log(`inputs: ${inputs.join(', ') || 'none'} | outputs: ${outputs.map(p => p.name).join(', ') || 'none'}`);
+  if (inputs.length) status(`Connected: ${inputs.join(', ')}. Play a key.`, 'ok');
+  else {
+    held.forEach(noteOff);
+    $('held').textContent = 0;
+    status('MIDI works here, but no piano was found. Check the cable and that the piano is on.', 'bad');
+  }
+}
+
+$('connect').onclick = async () => {
+  if (!navigator.requestMIDIAccess) {
+    log('requestMIDIAccess missing');
+    status(window.isSecureContext
+      ? 'This browser can’t read a piano. On iPad, open this page in MIDIWeb Browser.'
+      : 'This page needs an https:// address before it can read a piano.', 'bad');
+    return;
+  }
+  try {
+    access = await navigator.requestMIDIAccess();
+    access.onstatechange = refresh;
+    refresh();
+  } catch (err) {
+    log(`error ${err.name}: ${err.message}`);
+    status('The browser refused access to the piano. Allow MIDI for this page, then connect again.', 'bad');
+  }
+};
+
+$('play').onclick = () => {
+  [60, 64, 67].forEach((n, i) => {
+    setTimeout(() => outputs.forEach(p => p.send([0x90, n, 70])), i * 400);
+    setTimeout(() => outputs.forEach(p => p.send([0x80, n, 0])), i * 400 + 350);
+  });
+  log('sent C4 E4 G4');
+  $('heard').disabled = false;
+};
+$('heard').onclick = () => pass('out', 'The page can play your piano');
+
+$('copy').onclick = async () => {
+  try { await navigator.clipboard.writeText($('log').value); }
+  catch { $('log').select(); document.execCommand('copy'); }
+  $('copy').textContent = 'Copied';
+  setTimeout(() => $('copy').textContent = 'Copy report', 1500);
+};
+
+log(`browser: ${navigator.userAgent}`);
+log(`secure: ${window.isSecureContext} | MIDI available: ${!!navigator.requestMIDIAccess}`);
+</script>
+</body>
+</html>
