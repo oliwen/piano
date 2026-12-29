@@ -10,21 +10,22 @@ export function draw(box, built, { fingers = 'all' } = {}) {
   const perLine = width < 560 ? (busy ? 1 : 2) : 4;
   const lines = Math.ceil(built.bars / perLine);
   const two = built.r.length > 0 && built.l.length > 0;
-  const gap = 105, lineHeight = two ? 255 : 150, top = 22;
+  const names = built.chords ? 26 : 0; // room for chord names above each line
+  const gap = 105, lineHeight = (two ? 255 : 150) + names, top = 22 + names;
   const renderer = new Renderer(box, Renderer.Backends.SVG);
   renderer.resize(width, lines * lineHeight + 10);
   const ctx = renderer.getContext();
   ctx.setFillStyle(INK); ctx.setStrokeStyle(INK);
   const els = new Map(), boxes = [];
 
-  const make = (ev, i) => {
+  const make = (ev, i, again) => {
     const clef = ev.hand === 'r' ? 'treble' : 'bass';
     const dotted = ev.dur[1] === 'd';
     const letter = ev.dur[0] === 'e' ? '8' : ev.dur[0];
     const keys = ev.rest ? [clef === 'treble' ? 'b/4' : 'd/3'] : ev.pitches.map(p => `${p.slice(0, -1).toLowerCase()}/${p.slice(-1)}`);
     const note = new StaveNote({ clef, keys, duration: letter + (ev.rest ? 'r' : ''), dots: dotted ? 1 : 0, auto_stem: true, align_center: ev.rest && letter === 'w' });
     if (dotted) Dot.buildAndAttach([note], { all: true });
-    if (ev.fingers && (fingers === 'all' || (fingers === 'first' && i === 0))) {
+    if (ev.fingers && !again && (fingers === 'all' || (fingers === 'first' && i === 0))) {
       const a = new Annotation([...ev.fingers].join('-'));
       a.setFont('system-ui, sans-serif', 12, 'normal');
       a.setVerticalJustification(ev.hand === 'r' ? Annotation.VerticalJustify.TOP : Annotation.VerticalJustify.BOTTOM);
@@ -33,6 +34,8 @@ export function draw(box, built, { fingers = 'all' } = {}) {
     return note;
   };
 
+  // A chord repeated within a bar shows its fingers once, or the numbers run together
+  const repeats = (e, p) => !!p && e.pitches.length > 1 && e.pitches.join() === p.pitches.join() && e.fingers === p.fingers;
   for (let bar = 0; bar < built.bars; bar++) {
     const col = bar % perLine, line = Math.floor(bar / perLine);
     const lead = built.key === 'C' ? 70 : 85;
@@ -44,12 +47,14 @@ export function draw(box, built, { fingers = 'all' } = {}) {
       const stave = new Stave(x, y + row * gap, bw);
       if (!col) stave.addClef(clef).addKeySignature(built.key);
       if (!bar) stave.addTimeSignature(`${built.time}/4`);
+      if (!row) stave.setMeasure(bar + 1);
       if (bar === built.bars - 1) stave.setEndBarType(VF().Barline.type.END);
       const evs = built[h].filter(e => e.bar === bar);
-      const notes = evs.map(e => make(e, built[h].filter(n => !n.rest).indexOf(e)));
+      const notes = evs.map((e, k) => make(e, built[h].filter(n => !n.rest).indexOf(e), repeats(e, evs[k - 1])));
       const voice = new Voice({ num_beats: built.time, beat_value: 4 }).addTickables(notes);
       Accidental.applyAccidentals([voice], built.key);
-      beams.push(...Beam.generateBeams(notes));
+      // Left-hand beams go above, clear of the finger numbers below
+      beams.push(...Beam.generateBeams(notes, h === 'l' ? { stem_direction: 1 } : {}));
       parts.push({ stave, voice, evs, notes });
     });
     const start = Math.max(...parts.map(p => p.stave.getNoteStartX()));
@@ -59,6 +64,24 @@ export function draw(box, built, { fingers = 'all' } = {}) {
     f.format(parts.map(p => p.voice), x + bw - start - 18);
     parts.forEach(p => { p.stave.setContext(ctx).draw(); p.voice.draw(ctx, p.stave); });
     beams.forEach(b => b.setContext(ctx).draw());
+    (built.chords?.[bar] || []).forEach((name, i, all) => {
+      const beat = (bar + i / all.length) * built.time;
+      const at = parts.map(p => p.notes[p.evs.findIndex(e => e.beat === beat)]).find(Boolean);
+      const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      text.setAttribute('class', 'chord');
+      text.setAttribute('x', at.getAbsoluteX());
+      text.setAttribute('y', y - 8);
+      text.textContent = name;
+      box.querySelector('svg').append(text);
+    });
+    if (built.marks[bar]) {
+      const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      text.setAttribute('class', 'dynamic');
+      text.setAttribute('x', parts[0].notes[0].getAbsoluteX());
+      text.setAttribute('y', parts[0].stave.getYForLine(4) + 42);
+      text.textContent = built.marks[bar];
+      box.querySelector('svg').append(text);
+    }
     if (two) {
       const join = type => new StaveConnector(parts[0].stave, parts[1].stave).setType(type).setContext(ctx).draw();
       if (!col) { join(StaveConnector.type.BRACE); }
@@ -77,17 +100,17 @@ export function draw(box, built, { fingers = 'all' } = {}) {
   // The note to play now: a band behind it and an arrow above it, so it doesn't rely on colour
   const pointer = document.createElementNS('http://www.w3.org/2000/svg', 'g');
   pointer.setAttribute('class', 'pointer');
-  svg.prepend(pointer);
+  shade.after(pointer);
   return {
-    mark(ev, cls) { const el = els.get(ev); if (el) { el.classList.remove('good', 'bad', 'now', 'past'); if (cls) el.classList.add(cls); } },
-    clear() { els.forEach(el => el?.classList.remove('good', 'bad', 'now', 'past')); pointer.innerHTML = ''; },
-    point(evs) {
+    mark(ev, cls) { const el = els.get(ev); if (el) { el.classList.remove('good', 'bad', 'off', 'now', 'past'); if (cls) el.classList.add(cls); } },
+    clear() { els.forEach(el => el?.classList.remove('good', 'bad', 'off', 'now', 'past')); pointer.innerHTML = ''; },
+    point(evs, scroll = true) {
       pointer.innerHTML = '';
       if (!evs) return;
       const b = boxes[evs[0].bar], heads = evs.map(e => els.get(e).querySelector('.vf-notehead').getBBox());
       const mid = heads.reduce((a, r) => a + r.x + r.width / 2, 0) / heads.length;
       pointer.innerHTML = `<rect x="${mid - 15}" y="${b.y + 6}" width="30" height="${b.h - 6}" rx="6"/><path d="M${mid - 9} ${b.y - 10}h18l-9 12z"/>`;
-      pointer.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      if (scroll) pointer.scrollIntoView({ block: 'center', behavior: 'smooth' });
     },
     bar(i) {
       const b = boxes[i];

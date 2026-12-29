@@ -8,7 +8,15 @@ export function midi(name) {
   return PC[l] + (acc === '#' ? 1 : acc === 'b' ? -1 : 0) + (Number(oct) + 1) * 12;
 }
 export const NAMES = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'];
-export const noteName = n => NAMES[n % 12];
+// In F major the black key between A and B is written as B flat
+export const noteName = (n, key) => (key === 'F' && n % 12 === 10 ? 'B♭' : NAMES[n % 12]);
+
+// Where a key is, in words: "middle C", "the G above middle C", "the second G below middle C"
+export function whereIs(n) {
+  if (n === 60) return 'middle C';
+  const second = n > 72 || n < 48;
+  return `the ${second ? 'second ' : ''}${noteName(n)} ${n > 60 ? 'above' : 'below'} middle C`;
+}
 
 export function parse(text, hand) {
   const events = [];
@@ -34,7 +42,7 @@ export function build(score, hands = 'both') {
   const notes = events.flatMap(ev => ev.midis.map((m, i) => ({
     midi: m, beat: ev.beat, beats: ev.beats, bar: ev.bar, hand: ev.hand, finger: ev.fingers[i] || '', ev,
   }))).sort((a, b) => a.beat - b.beat || a.midi - b.midi);
-  return { key: score.key || 'C', time, r, l, events, notes, bars: Math.max(...events.map(e => e.bar)) + 1 };
+  return { key: score.key || 'C', time, marks: score.marks || {}, chords: score.chords?.split('|').map(bar => bar.trim().split(/\s+/)), r, l, events, notes, bars: Math.max(...events.map(e => e.bar)) + 1 };
 }
 
 // Notes that start together, for exercises that wait for you
@@ -63,6 +71,19 @@ function melody(pool, tonics, rhythm, maxStep, rand, free = false) {
     const variety = new Set(line).size >= (count >= 8 ? 4 : count > 1 ? 2 : 1);
     if ((free || tonics.includes(line[count - 1])) && variety) return line.map(i => pool[i]);
   }
+}
+
+// Every phrase an echo exercise can ask for. "same" lets a note stay where it is.
+export function echoes({ pool, length, maxStep, same }) {
+  const notes = pool.split(' ').map(midi);
+  let lines = [[0]];
+  while (lines[0].length < length) {
+    lines = lines.flatMap(line => notes.flatMap((_, to) => {
+      const size = Math.abs(to - line[line.length - 1]);
+      return size <= maxStep && (size || same) ? [[...line, to]] : [];
+    }));
+  }
+  return lines.map(line => line.map(i => notes[i]));
 }
 
 // Writes new sight-reading music each time

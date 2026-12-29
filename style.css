@@ -37,6 +37,7 @@ button:focus-visible, a:focus-visible { outline:3px solid var(--on); outline-off
 #score .barshade { fill:#e3efec; stroke:none; }
 #score .good path { fill:#0b7a75 !important; stroke:#0b7a75 !important; }
 #score .bad path { fill:#b8371d !important; stroke:#b8371d !important; }
+#score .off path { fill:#a86400 !important; stroke:#a86400 !important; }
 #score .past path { fill:#a9adb3 !important; stroke:#a9adb3 !important; }
 #score .now path { fill:#1746a2 !important; stroke:#1746a2 !important; }
 #score .pointer rect { fill:#ffe08a; stroke:none; }
@@ -63,3 +64,19 @@ textarea { width:100%; height:90px; font:13px/1.4 ui-monospace,monospace; backgr
   .week { gap:4px; } .week div { flex:1; }
   .prompt { font-size:26px; }
 }
+.key span { position:absolute; bottom:4px; left:0; right:0; text-align:center; font-size:12px; color:#62676f; }
+.key span.middle { font-weight:700; color:#1d2024; text-decoration:underline; }
+.key[data-finger]::after { content:attr(data-finger); position:absolute; bottom:22px; left:0; right:0; text-align:center; font-size:15px; font-weight:700; color:#1d2024; }
+.key.b[data-finger]::after { bottom:6px; color:#fff; }
+.key.demo { background:#8fd0c9; }
+.chord { font:700 19px system-ui,sans-serif; fill:#1d2024; }
+.dynamic { font:italic 700 22px Georgia, serif; fill:#1d2024; }
+.note { width:38px; height:52px; } .note * { fill:currentColor; stroke:currentColor; stroke-width:2.5; } .note path, .note .hollow { fill:none; }
+.shapes { display:flex; gap:36px; margin:8px 0; } .shapes .note { width:76px; height:104px; }
+.beats { display:grid; gap:10px; margin:14px 0; } .beatbar { display:flex; gap:6px; }
+.block { box-sizing:border-box; min-width:0; min-height:92px; padding:8px 4px; border:2px solid var(--line); border-radius:8px; background:var(--card); display:flex; flex-direction:column; align-items:center; justify-content:space-between; }
+.block span { font-weight:600; } .block.rest { border-style:dashed; color:var(--dim); background:none; }
+.block.now { border-color:var(--on); background:var(--shade); color:#1d2024; } .block.good { border-color:var(--on); } .block.bad { border-color:var(--bad); color:var(--bad); }
+.hand svg { width:190px; display:block; margin:4px 0; } .hand rect { fill:var(--card); stroke:var(--dim); stroke-width:2; } .hand text { fill:var(--ink); font-size:17px; font-weight:700; text-anchor:middle; }
+.hand .on rect { fill:var(--on); } .hand .on text { fill:var(--bg); }
+[data-card] .prompt { font-size:26px; min-height:0; padding:14px 0 18px; }

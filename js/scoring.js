@@ -1,7 +1,23 @@
 const mean = a => a.reduce((x, y) => x + y, 0) / (a.length || 1);
 const median = a => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.floor(s.length / 2)] : 0; };
 
-// expected: [{midi, t}] and played: [{midi, t, v}], times in ms
+// Too short is under half the written length. Too long is still down well after the note has ended.
+function lengthOf(e, h, beatMs) {
+  if (!e.len || h?.held == null) return 'ok';
+  if ((h.sounding ?? h.held) < e.len * 0.5) return 'short';
+  return h.held > e.len + Math.max(400, beatMs * 0.5) ? 'long' : 'ok';
+}
+
+// How long each note sounds: a key let go while the pedal is down rings until the pedal comes up
+export function soundingTimes(played, pedal, end) {
+  for (const p of played) {
+    p.held ??= Math.max(0, end - p.t);
+    const off = p.t + p.held, last = pedal.findLast(x => x.t <= off);
+    p.sounding = last?.down ? (pedal.find(x => !x.down && x.t > off)?.t ?? Math.max(end, off)) - p.t : p.held;
+  }
+}
+
+// expected: [{midi, t, len}] and played: [{midi, t, v, held, sounding}], times in ms
 export function scoreTimed(expected, played, beatMs) {
   const window = Math.min(400, beatMs * 0.45);
   const used = new Set();
@@ -13,7 +29,7 @@ export function scoreTimed(expected, played, beatMs) {
     });
     if (best < 0) return null;
     used.add(best);
-    return { dt: played[best].t - e.t, v: played[best].v, held: played[best].held };
+    return { dt: played[best].t - e.t, v: played[best].v, held: played[best].held, sounding: played[best].sounding };
   });
   const good = hits.filter(Boolean);
   // A constant delay comes from the speakers or the device, not from the player
@@ -23,13 +39,59 @@ export function scoreTimed(expected, played, beatMs) {
   const limit = Math.min(120, beatMs * 0.2);
   const extras = played.length - used.size;
   const accuracy = Math.max(0, (good.length - extras * 0.5) / expected.length);
+  // In a short exercise a single slip costs too large a share, so one is always allowed
+  const missed = expected.length - good.length;
+  const oneSlip = expected.length >= 6 && missed <= 1 && extras <= 1;
+  const lengths = hits.map((x, i) => (x ? lengthOf(expected[i], x, beatMs) : null));
+  const short = lengths.filter(x => x === 'short').length, long = lengths.filter(x => x === 'long').length;
+  const lengthOk = good.length ? 1 - (short + long) / good.length : 0;
   const steady = good.length ? errors.filter(e => e <= limit).length / good.length : 0;
   return {
     hits, extras, extraNotes: played.filter((_, i) => !used.has(i)), accuracy, steady, drift: Math.round(mean(errors)), late: raw - offset,
     right: good.length, total: expected.length,
-    pass: accuracy >= 0.9 && steady >= 0.8,
-    strong: accuracy >= 0.97 && steady >= 0.92,
+    // How far each note was from the beat, in ms, for those too far off. Minus is early.
+    off: hits.map(x => (x && Math.abs(x.dt - offset) > limit ? Math.round(x.dt - offset) : 0)),
+    short, long, lengthOk,
+    pass: (accuracy >= 0.9 || oneSlip) && steady >= 0.8 && lengthOk >= 0.75,
+    strong: accuracy >= 0.97 && steady >= 0.92 && lengthOk >= 0.9,
   };
+}
+
+// The bar that needs work most, or null. A missed note weighs more than an unsteady one.
+export function hardBar(notes, { hits, off }) {
+  const by = new Map();
+  notes.forEach((n, i) => {
+    const b = by.get(n.bar) || { bar: n.bar, trouble: 0, early: 0, late: 0, worst: null };
+    if (!hits[i]) b.trouble += 2;
+    if (off[i]) {
+      b.trouble++;
+      b[off[i] < 0 ? 'early' : 'late']++;
+      if (b.worst == null || Math.abs(off[i]) > Math.abs(off[b.worst])) b.worst = i;
+    }
+    by.set(n.bar, b);
+  });
+  const [top] = [...by.values()].sort((a, b) => b.trouble - a.trouble);
+  return top?.trouble ? top : null;
+}
+
+// What a teacher would do next: 'on', 'slower', 'fix' the hard bar, or play it 'again'
+export function nextMove(r, hard) {
+  if (r.pass) return 'on';
+  // Nothing played, or right notes that still need the loudness or the pedal
+  if ((!r.right && !r.extras) || r.notesRight) return 'again';
+  if (r.accuracy < 0.6 || r.steady < 0.5) return 'slower';
+  return hard ? 'fix' : 'again';
+}
+
+// What went wrong at each missed note: the wrong key played in its place, or null if nothing was
+export function mistakes(expected, { hits, extraNotes }, beatMs) {
+  const left = [...extraNotes];
+  return expected.flatMap((e, index) => {
+    if (hits[index]) return [];
+    const near = left.filter(p => Math.abs(p.t - e.t) <= beatMs * 0.5).sort((a, b) => Math.abs(a.t - e.t) - Math.abs(b.t - e.t))[0];
+    if (near) left.splice(left.indexOf(near), 1);
+    return [{ index, played: near ? near.midi : null }];
+  });
 }
 
 // The finger that plays clearly softer than the rest, if there is one

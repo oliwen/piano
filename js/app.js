@@ -1,7 +1,9 @@
-import { build, generate, targets, midi, noteName } from './music.js';
+import { build, generate, targets, echoes, midi, noteName, whereIs } from './music.js';
 import { strands, chordNotes, chordLabel } from './levels.js';
-import { scoreTimed, scoreWaiting, weakFinger, dynamics, pedalling } from './scoring.js';
-import { fresh, applyResult, current, stepOf, isLearned, dueReview, dayKey, addDays } from './progress.js';
+import { lessons, lessonsFor } from './lessons.js';
+import { teach } from './lesson.js';
+import { scoreTimed, soundingTimes, mistakes, scoreWaiting, weakFinger, dynamics, pedalling, hardBar, nextMove } from './scoring.js';
+import { fresh, applyResult, current, stepOf, playing, canSlow, slower, faster, isLearned, dueReview, dayKey, addDays, startFix, fixTempo, fixResult, guide } from './progress.js';
 import { buildReport, timedDetail, fullName } from './report.js';
 import * as piano from './piano.js';
 import { draw } from './staff.js';
@@ -26,7 +28,7 @@ piano.onMenu(key => {
 });
 addEventListener('pointerdown', () => piano.wake());
 
-const load = () => { try { return JSON.parse(localStorage.getItem(KEY)) || fresh(); } catch { return fresh(); } };
+const load = () => { try { return { ...fresh(), ...JSON.parse(localStorage.getItem(KEY)) }; } catch { return fresh(); } };
 let saved = load();
 const save = () => localStorage.setItem(KEY, JSON.stringify(saved));
 const today = () => dayKey();
@@ -92,55 +94,85 @@ function keyboard(low, high) {
     el.style.width = `${b ? w * 0.62 : w}%`;
     el.style.left = `${b ? i * w - w * 0.31 : i * w}%`;
     if (!b) i++;
+    if (n % 12 === 0) el.append(h('span', { className: n === 60 ? 'middle' : '' }, 'C'));
     els[n] = el;
     box.append(el);
   }
   const off = piano.onInput(e => { if (e.type !== 'pedal') els[e.midi]?.classList.toggle('down', e.type === 'on'); });
-  return { box, off, hint: (list = []) => Object.entries(els).forEach(([n, el]) => el.classList.toggle('hint', list.includes(Number(n)))) };
+  return { box, off, 
+    // fingers: which finger goes on a marked key, by key number
+    hint: (list = [], fingers = {}) => Object.entries(els).forEach(([n, el]) => {
+      el.classList.toggle('hint', list.includes(Number(n)));
+      if (fingers[n]) el.dataset.finger = fingers[n]; else delete el.dataset.finger;
+    }),
+    light: (n, on) => els[n]?.classList.toggle('demo', on),
+    dark: () => Object.values(els).forEach(el => el.classList.remove('demo')) };
 }
 
 // ---------- one level ----------
 const HAND = { r: 'Right hand', l: 'Left hand', both: 'Hands together' };
 function practice(strand, level, root) {
-  let run = null, stops = [], music = null, onlyBar = null;
-  const step = () => (isLearned(saved, level) ? level.steps[level.steps.length - 1] : level.steps[stepOf(saved, level)]);
+  let run = null, stops = [], music = null, climbed = false;
+  let part = null, fix = null, fixed = false;       // the first and last bar being repaired, and how the repair is going
+  let move = null, tried = false, heard = false; // what the last attempt calls for, and what you have done so far
+  const step = () => playing(saved, level);
+  const name = n => noteName(n, music?.built.key);
+  const tempo = () => (fix ? fixTempo(fix) : step().bpm);
   const say = (text, cls = '', more = '') => { note.className = cls; note.replaceChildren(text, more ? h('small', {}, more) : ''); };
   const listen = fn => { piano.setPlaying(true); const off = piano.onInput(fn); stops.push(off); return off; };
-  const halt = () => { run?.stop(); run = null; stops.forEach(f => f()); stops = []; piano.setPlaying(false); };
+  const halt = () => { run?.stop(); run = null; stops.forEach(f => f()); stops = []; keys.dark(); piano.setPlaying(false); };
 
   const stepLine = h('p', { className: 'dim' });
+  const startLine = h('p', { className: 'dim' });
   const stage = h('div'), note = h('div', { id: 'say' }), actions = h('div', { className: 'actions' });
   note.setAttribute('role', 'status');
-  const keys = keyboard(level.improv || strand.id === 'technique' || strand.id === 'pieces' ? 36 : 48, 84);
+  const deep = level.spec?.left && midi(level.spec.left.split(' ')[0]) < 48;
+  const keys = keyboard(deep || level.improv || strand.id === 'technique' || strand.id === 'pieces' ? 36 : 48, 84);
   root.replaceChildren(
+    level.leads ? h('p', { className: 'dim' }, `Teaches ${level.teaches}. A step towards ${level.leads}.`) : '',
     h('ul', { className: 'tips' }, ...level.tips.map(t => h('li', {}, t))),
-    stepLine, stage, note, actions, keys.box,
+    stepLine, stage, note, actions, startLine, keys.box,
   );
 
   const tape = (result, more = {}) => {
     const s = step();
-    record({ part: strand.title, title: level.title, hands: s.hands && HAND[s.hands].toLowerCase(), bpm: s.bpm || undefined, result, ...more });
+    record({ part: strand.title, title: level.title, hands: s.hands && HAND[s.hands].toLowerCase(), bpm: tempo() || undefined, result, ...more });
   };
   const describe = () => {
     const s = step(), n = level.steps.length;
-    const what = [s.hands && HAND[s.hands], s.bpm ? `${s.bpm} beats a minute` : level.spec ? 'No beat, take your time' : ''].filter(Boolean).join(', ');
+    if (part) { stepLine.textContent = `Fixing bars ${partName()}: ${tempo()} beats a minute${fix.down ? `, on the way to ${fix.bpm}` : ''}`; return; }
+    const what = [s.hands && HAND[s.hands], s.bpm ? `${s.bpm} beats a minute${s.bpm < s.full ? `, slowed down from ${s.full}` : ''}` : level.spec ? 'No beat, take your time' : ''].filter(Boolean).join(', ');
     const where = isLearned(saved, level) ? 'Learned, playing to keep it fresh' : `Step ${stepOf(saved, level) + 1} of ${n}`;
-    stepLine.textContent = what ? `${where}: ${what.toLowerCase()}` : where;
+    const help = level.spec && s.bpm ? { bar: '. No arrow now, only the bar is shaded', none: '. Nothing marks the place, so keep your eyes one note ahead' }[guide(saved, level)] || '' : '';
+    stepLine.textContent = (what ? `${where}: ${what.toLowerCase()}` : where) + help;
   };
-  const buttons = (...list) => actions.replaceChildren(...list.filter(Boolean).map(([label, fn, main], i) => num(label === 'Stop' ? '1+2' : label === 'Hear it again' ? '1+3' : i + 1, h('button', { onclick: () => { piano.wake(); fn(); }, className: main ? 'main' : '' }, label))));
+  const buttons = (...list) => actions.replaceChildren(...list.filter(Boolean).map(([label, fn, main], i) => {
+    const el = h('button', { onclick: () => { piano.wake(); fn(); }, className: main ? 'main' : '' }, label);
+    // Faster is touch only, because every key is taken
+    return label === 'Faster' ? el : num({ Stop: '1+2', 'Hear it again': '1+3', Slower: 4 }[label] || i + 1, el);
+  }));
 
-  function finish(result, text, more) {
+  function finish(result, text, more, next = result.pass ? 'on' : 'again') {
     halt();
-    const before = isLearned(saved, level);
+    const before = isLearned(saved, level), was = stepOf(saved, level) + 1;
     const outcome = applyResult(saved, strand.levels, level, result, today());
     save();
+    climbed = outcome === 'up';
+    // When the app has already made it easier, hear it that way before you play
+    const eased = ['slower', 'down', 'review-slower'].includes(outcome);
+    move = eased ? 'listen' : next === 'slower' && !canSlow(saved, level) ? (music.hard ? 'fix' : 'again') : next;
+    if (move === 'fix' && !music.hard) move = 'again';
+    const here = stepOf(saved, level) + 1, tempo = step().bpm ? `, at ${step().bpm} beats a minute` : '';
     const tail = {
       learned: 'Level learned. It will come back for review tomorrow.',
-      up: result.strong && !level.everyStep ? 'Very secure, so you skip a step.' : 'On to the next step.',
+      up: here > was + 1 ? `Very secure, so you’ve jumped past step ${was + 1}. Next is step ${here}${tempo}.` : `Next is step ${here}${tempo}.`,
       down: 'Let’s make it easier for a moment and build back up.',
+      slower: 'Let’s take it slower. Pass it here and the speed comes back.',
+      faster: step().bpm < step().full ? 'Now a little faster.' : 'Now back at the planned speed.',
       reviewed: 'Still there. The next review will be later.',
       'review-again': 'A little rusty. It will come back tomorrow.',
-      stay: result.pass ? 'Good.' : 'Try it again.',
+      'review-slower': 'A little rusty, so take it slower now. It will come back tomorrow.',
+      stay: { on: 'Good.', slower: 'Too fast for now. Let’s take it down and get it right.', fix: `Bars ${music?.hard && barNames(music.hard)} need some care.` }[move] || 'Try it again.',
     }[outcome];
     say(`${text} ${tail}`, result.pass ? 'good' : 'bad', more);
     describe();
@@ -155,12 +187,24 @@ function practice(strand, level, root) {
     stage.append(box);
     music.view = draw(box, music.built, { fingers });
   }
+  // Marks each note while it lasts, with the arrow above the newest ones
+  function follow(first, last, time) {
+    const { built, view } = music, starts = new Map();
+    for (const e of built.events) {
+      if (e.rest || e.bar < first || e.bar > last) continue;
+      run.at(time(e.beat), () => view.mark(e, 'now'));
+      run.at(time(e.beat + e.beats) - 30, () => view.mark(e));
+      starts.set(e.beat, [...(starts.get(e.beat) || []), e]);
+    }
+    starts.forEach((evs, beat) => run.at(time(beat), () => view.point(evs, false)));
+  }
   function timed() {
     halt();
     piano.wake();
-    const { built, view } = music, bpm = step().bpm, beatMs = 60000 / bpm;
+    tried = true;
+    const { built, view } = music, bpm = tempo(), beatMs = 60000 / bpm;
     view.clear(); keys.hint();
-    const first = onlyBar ?? 0, last = onlyBar ?? built.bars - 1;
+    const [first, last] = part || [0, built.bars - 1], help = guide(saved, level, !!fix);
     const notes = built.notes.filter(n => n.bar >= first && n.bar <= last);
     const from = first * built.time, beats = (last - first + 1) * built.time;
     const start = performance.now() + 400 + built.time * beatMs;
@@ -169,64 +213,100 @@ function practice(strand, level, root) {
     run = piano.timeline();
     for (let b = -built.time; b < beats; b++) run.click(start + b * beatMs, ((b % built.time) + built.time) % built.time === 0);
     for (let b = 0; b < built.time; b++) run.at(start - (built.time - b) * beatMs, () => say(`Get ready: ${b + 1}`));
-    for (let b = first; b <= last; b++) run.at(time(b * built.time) - 60, () => { view.bar(b); if (b === first) say('Play'); });
+    for (let b = first; b <= last; b++) run.at(time(b * built.time) - 60, () => { if (help !== 'none') view.bar(b); if (b === first) say('Play'); });
+    if (help === 'arrow') follow(first, last, time);
     listen(e => {
       if (e.type === 'on' && e.t > start - beatMs * 0.5) played.push({ midi: e.midi, t: e.t, v: e.v });
       if (e.type === 'off') { const p = played.findLast(x => x.midi === e.midi && x.held == null); if (p) p.held = e.t - p.t; }
       if (e.type === 'pedal') pedal.push(e);
     });
-    buttons(['Stop', () => { tape(`Stopped after ${played.length} notes.`); halt(); view.bar(-1); say('Stopped.'); ready(true); }]);
+    buttons(['Stop', () => { tape(`Stopped after ${played.length} notes.`); halt(); view.bar(-1); view.clear(); say('Stopped.'); ready(true); }]);
     run.at(time(from + beats) + 250, () => {
-      view.bar(-1);
-      const r = scoreTimed(notes.map(n => ({ midi: n.midi, t: time(n.beat) })), played, beatMs);
-      const missed = {};
-      notes.forEach((n, i) => { if (!r.hits[i]) missed[n.bar] = (missed[n.bar] || 0) + 1; });
-      built.events.filter(e => !e.rest && e.bar >= first && e.bar <= last).forEach(e => view.mark(e, notes.some((n, i) => n.ev === e && !r.hits[i]) ? 'bad' : 'good'));
-      const worst = Object.entries(missed).sort((a, b) => b[1] - a[1])[0];
-      music.worst = worst && built.bars > 1 ? Number(worst[0]) : null;
-      const more = coach(r, notes, played, { pedal, time, beatMs, lastBeat: beats });
-      const text = `${r.right} of ${r.total} notes right.`;
-      tape(`${text} ${r.pass ? 'Passed.' : 'Not passed.'} ${more}`, { ...timedDetail({ notes, result: r, beatMs, pedal, start: time(0) }), bar: onlyBar == null ? undefined : onlyBar + 1 });
-      if (onlyBar != null) {
+      view.bar(-1); view.point();
+      soundingTimes(played, pedal, time(from + beats));
+      const r = scoreTimed(notes.map(n => ({ midi: n.midi, t: time(n.beat), len: n.beats * beatMs })), played, beatMs);
+      built.events.filter(e => !e.rest && e.bar >= first && e.bar <= last).forEach(e => {
+        const has = test => notes.some((n, i) => n.ev === e && test(i));
+        view.mark(e, has(i => !r.hits[i]) ? 'bad' : !r.pass && has(i => r.off[i]) ? 'off' : 'good');
+      });
+      const slips = mistakes(notes.map(n => ({ t: time(n.beat) })), r, beatMs);
+      const more = coach(r, notes, played, slips, { pedal, time, beatMs, lastBeat: beats });
+      const text = `${r.right} of ${r.total} notes right.`, hard = hardBar(notes, r);
+      tape(`${text} ${r.pass ? 'Passed.' : 'Not passed.'} ${more}`, { ...timedDetail({ notes, result: r, beatMs, pedal, start: time(0) }), bar: part ? partName() : undefined });
+      if (part) {
         halt();
-        say(`Bar ${onlyBar + 1}: ${text}`, r.pass ? 'good' : 'bad', r.pass ? 'Play it once more, then go back to the whole thing.' : more);
+        const clean = r.pass && r.right === r.total && !r.extras, was = fixResult(fix, clean);
+        fixed = was === 'done';
+        const tail = {
+          'once-more': 'Clean. Once more, to make sure.',
+          faster: `Clean twice in a row. Now at ${tempo()} beats a minute.`,
+          done: 'That’s fixed. Now put it back into the music.',
+          again: 'Not clean yet. Same bars, same tempo.',
+          slower: `Let’s take these bars down to ${tempo()} beats a minute.`,
+        }[was];
+        say(`${text} ${tail}`, clean ? 'good' : 'bad', clean ? '' : more);
+        describe();
         ready(true);
-      } else finish(r, text, more);
+      } else {
+        // The hard bar, together with the bar that leads into it
+        music.hard = hard && built.bars > 2 ? [Math.max(0, hard.bar - 1), Math.max(1, hard.bar)] : null;
+        finish(r, text, more, nextMove(r, hard));
+      }
     });
   }
-  function coach(r, notes, played, { pedal, time, beatMs, lastBeat }) {
+  // "Bar 2: you played F instead of E." for the first two mistakes
+  const explain = (notes, slips) => slips.slice(0, 2).map(({ index, played }) => {
+    const n = notes[index], want = name(n.midi);
+    const what = played == null ? `you missed the ${want}` : played % 12 === n.midi % 12
+      ? `you played ${want} in the wrong octave` : `you played ${name(played)} instead of ${want}`;
+    return `Bar ${n.bar + 1}: ${what}.`;
+  }).join(' ');
+  function coach(r, notes, played, slips, { pedal, time, beatMs, lastBeat }) {
     if (!played.length) return 'I didn’t hear any notes.';
-    if (level.check === 'dynamics' && r.pass && onlyBar == null) {
+    if (level.check === 'dynamics' && r.pass && !part) {
       const d = dynamics(notes, r.hits, lastBeat);
-      if (!d.pass) { r.pass = r.strong = false; return 'The notes are right. Now make the second half clearly louder than the first.'; }
+      if (!d.pass) { r.pass = r.strong = false; r.notesRight = true; return 'The notes are right. Now make the second half clearly louder than the first.'; }
     }
-    if (level.check === 'pedal' && r.pass && onlyBar == null) {
+    if (level.check === 'pedal' && r.pass && !part) {
       const p = pedalling([...new Set(notes.map(n => n.beat))].map(time), pedal, beatMs);
-      if (!p.pass) { r.pass = r.strong = false; return `Clean pedal changes: ${p.good} of ${p.total}. Lift as the new chord sounds, then press again.`; }
+      if (!p.pass) { r.pass = r.strong = false; r.notesRight = true; return `Clean pedal changes: ${p.good} of ${p.total}. Lift as the new chord sounds, then press again.`; }
     }
-    if (r.extras > 1) return `${r.extras} extra notes slipped in. Slow is fine, so aim for no guesses.`;
+    if (r.lengthOk < 0.75 && r.accuracy >= 0.9 && r.steady >= 0.8) return r.short >= r.long
+      ? `The notes and timing are right, but ${r.short} of them were let go too early. Hold each key until the next one goes down.`
+      : `The notes and timing are right, but ${r.long} of them were held too long. Let each key come up as the next one goes down.`;
+    if (r.extras > 1) return `${r.extras} extra notes slipped in. Slow is fine, so aim for no guesses. ${explain(notes, slips)}`;
     if (r.late > 40) return 'You are a little behind the beat. Look ahead to the next note while you play this one.';
     if (r.late < -40) return 'You are ahead of the beat. Let the click come to you.';
-    if (r.steady < 0.8) return `Your timing wandered by about ${r.drift} ms. Count out loud as you play.`;
+    if (r.steady < 0.8) {
+      const { bar, early, late, worst } = hardBar(notes, r);
+      const how = late && !early ? 'dragged' : early && !late ? 'rushed' : 'was uneven';
+      const where = worst == null ? '' : ` The ${name(notes[worst].midi)} came ${r.off[worst] > 0 ? 'late' : 'early'}.`;
+      return `${worst == null ? 'The timing wandered.' : `Bar ${bar + 1} ${how}.${where}`} Orange notes were off the beat. Count out loud as you play.`;
+    }
     const weak = strand.id === 'technique' && level.check !== 'dynamics' && weakFinger(notes, r.hits);
     if (weak) return `Timing is steady. Finger ${weak.finger} of your ${weak.hand === 'r' ? 'right' : 'left'} hand is softer than the rest, so give it a little more weight.`;
-    return r.accuracy >= 0.9 ? `Steady, within about ${r.drift} ms.` : 'The red notes were missed.';
+    if (r.pass && r.accuracy < 0.9) return `One slip, and you kept going. That’s how to read in time. ${explain(notes, slips)}`;
+    return r.accuracy >= 0.9 ? `Steady, within about ${r.drift} ms. ${explain(notes, slips)}` : explain(notes, slips);
   }
   function demo() {
     halt();
     run = piano.timeline();
-    const { built, view } = music, beatMs = 60000 / step().bpm, start = performance.now() + 300;
-    const bars = onlyBar == null ? built.notes : built.notes.filter(n => n.bar === onlyBar), from = (onlyBar ?? 0) * built.time;
+    keys.hint();
+    const { built, view } = music, beatMs = 60000 / (tempo() || 60), start = performance.now() + 300;
+    const [first, last] = part || [0, built.bars - 1], bars = built.notes.filter(n => n.bar >= first && n.bar <= last), from = first * built.time;
     let end = 0;
-    bars.forEach(n => { const t = start + (n.beat - from) * beatMs; run.note(n.midi, t, n.beats * beatMs * 0.95, n.hand === 'r' ? 66 : 52); run.at(t, () => view.bar(n.bar)); end = Math.max(end, t + n.beats * beatMs); });
+    view.clear();
+    follow(first, last, beat => start + (beat - from) * beatMs);
+    bars.forEach(n => { const t = start + (n.beat - from) * beatMs; run.note(n.midi, t, n.beats * beatMs * 0.95, n.hand === 'r' ? 66 : 52); run.at(t, () => { view.bar(n.bar); keys.light(n.midi, true); }); run.at(t + n.beats * beatMs * 0.95, () => keys.light(n.midi, false)); end = Math.max(end, t + n.beats * beatMs); });
     say('Listen');
-    buttons(['Stop', () => { halt(); view.bar(-1); ready(true); }]);
-    run.at(end + 100, () => { halt(); view.bar(-1); say('Your turn.'); ready(true); });
+    buttons(['Stop', () => { halt(); view.bar(-1); view.clear(); ready(tried); }]);
+    run.at(end + 100, () => { halt(); heard = true; view.bar(-1); view.clear(); say('Your turn.'); ready(tried); });
   }
 
   // ----- reading without a beat -----
   function waiting() {
     halt();
+    tried = true;
     const { built, view } = music, list = targets(built), tries = [];
     let i = 0, wrong = 0, since = performance.now(), got = new Set();
     view.clear(); keys.hint();
@@ -239,8 +319,8 @@ function practice(strand, level, root) {
       const need = list[i].notes.map(n => n.midi);
       if (!need.includes(e.midi)) {
         wrong++;
-        if (wrong === 1) say(need.some(n => n % 12 === e.midi % 12) ? 'Right letter, wrong octave.' : `That was ${noteName(e.midi)}. Is the note ${e.midi < need[0] ? 'higher' : 'lower'}?`);
-        else { say(`It’s ${need.map(noteName).join(' and ')}. The key is marked below.`); keys.hint(need); }
+        if (wrong === 1) say(need.some(n => n % 12 === e.midi % 12) ? 'Right letter, wrong octave.' : `That was ${name(e.midi)}. Is the note ${e.midi < need[0] ? 'higher' : 'lower'}?`);
+        else { say(`It’s ${need.map(name).join(' and ')}. The key is marked below.`); keys.hint(need); }
         return;
       }
       got.add(e.midi);
@@ -263,7 +343,7 @@ function practice(strand, level, root) {
   // ----- ear and chords -----
   function earRound() {
     halt();
-    const { type, pool, length, maxStep, chords } = level.ear, total = 8, tries = [];
+    const { type, chords } = level.ear, phrases = type === 'echo' && echoes(level.ear), total = 8, tries = [];
     const prompt = h('div', { className: 'prompt' });
     stage.replaceChildren(prompt);
     const answers = [];
@@ -282,14 +362,10 @@ function practice(strand, level, root) {
         tape(`${r.right} of ${r.total} right first time. ${r.pass ? 'Passed.' : 'Not passed.'}`, { lines: answers });
         return finish(r, `${r.right} of ${r.total} right first time.`);
       }
+      // Never the same request twice running, unless you have to listen: there it would give the answer away
       do {
         if (type === 'echo') {
-          const p = pool.split(' ').map(midi); let k = 0;
-          want = [p[0]];
-          while (want.length < length) {
-            const size = 1 + Math.floor(Math.random() * maxStep), to = k + (Math.random() < 0.5 ? -size : size);
-            if (p[to]) { k = to; want.push(p[k]); }
-          }
+          want = phrases[Math.floor(Math.random() * phrases.length)];
           setup = `Listen, then play it back. It starts on C.`;
         } else {
           const name = chords[Math.floor(Math.random() * chords.length)];
@@ -302,7 +378,7 @@ function practice(strand, level, root) {
             setup = `Play ${chordLabel(name)} with ${noteName(want[0])} at the bottom`;
           }
         }
-      } while (`${want}${setup}` === last && tries.length);
+      } while ((type === 'build' || type === 'invert') && `${want}${setup}` === last && tries.length);
       last = `${want}${setup}`;
       prompt.textContent = setup;
       say(`${tries.length + 1} of ${total}`);
@@ -367,21 +443,64 @@ function practice(strand, level, root) {
 
   // ----- between attempts -----
   function newMusic() {
-    onlyBar = null;
+    part = fix = move = null;
     if (level.spec) music = { built: build(generate(level.spec)) };
-    else if (level.score) music = { built: build(level.score, step().hands || 'both') };
+    else if (level.score) music = { built: build(level.score, step().hands || 'both'), hands: step().hands };
     if (music) showScore(level.spec ? 'first' : 'all');
   }
+  const barNames = bars => `${bars[0] + 1} and ${bars[1] + 1}`, partName = () => barNames(part);
+  // Hear the hard bars slowly, then repair them
+  function startFixing() {
+    part = music.hard; fix = startFix(step().bpm); fixed = false;
+    describe(); demo();
+  }
+  function leaveFixing() {
+    part = fix = null; fixed = false; move = 'again';
+    music.view.clear(); describe(); say('');
+  }
+  // Marks where the hands go before you start
+  function position() {
+    const fingers = {};
+    startLine.textContent = '';
+    if (level.spec) for (const [pool, order] of [[level.spec.right, '12345'], [level.spec.left, '54321']]) pool?.split(' ').forEach((n, i) => { fingers[midi(n)] = order[i]; });
+    else if (level.score) {
+      const begin = part ? part[0] : 0, words = [];
+      for (const [side, name] of [['r', 'right'], ['l', 'left']]) {
+        const e = music.built[side].find(x => !x.rest && x.bar >= begin);
+        if (!e) continue;
+        e.midis.forEach((m, i) => { fingers[m] = e.fingers[i]; });
+        words.push(`${name} finger ${e.fingers[0]} on ${whereIs(e.midis[0])}`);
+      }
+      startLine.textContent = `To start: ${words.join(', ')}. The numbers on the keys are fingers, and 1 is the thumb.`;
+    }
+    keys.hint(Object.keys(fingers).map(Number), fingers);
+  }
   function ready(again = false, learned = false) {
+    // A new step can use the other hand, so the music on screen may no longer be the music to play
+    const moved = level.score && music.hands !== step().hands;
+    const hear = () => { if (moved) newMusic(); demo(); };
+    if (!moved) position(); else { startLine.textContent = ''; keys.hint(); }
     const go = level.ear ? earRound : level.improv ? improvise : () => (step().bpm ? timed() : waiting());
-    const fresh = () => { newMusic(); say(''); go(); };
+    const fresh = () => { climbed = false; newMusic(); say(''); go(); };
+    if (part) return buttons(fixed ? ['Put it back', () => { leaveFixing(); timed(); }, true] : [`Play bars ${partName()}`, timed, true], ['Listen', demo], ['Whole thing', () => { leaveFixing(); ready(true); }]);
+    const orStep = text => (climbed ? `Go to step ${stepOf(saved, level) + 1}` : text);
     if (learned) return buttons(['Next level', () => mount(current(saved, strand.levels)), true], ['Play this again', fresh]);
-    if (level.spec) return buttons([again ? 'New music' : 'Start', again ? fresh : go, true], again && ['Same music again', go]);
-    if (!level.score) return buttons([again ? 'Go again' : 'Start', go, true]);
-    if (onlyBar != null) return buttons([`Bar ${onlyBar + 1} again`, timed, true], ['Listen', demo], ['Whole thing', () => { newMusic(); ready(); say(''); }]);
-    const bar = music.worst;
-    buttons([again ? 'Play again' : 'Start', () => { if (again) newMusic(); timed(); }, true], ['Listen', demo],
-      again && bar != null && [`Practise bar ${bar + 1}`, () => { onlyBar = bar; music.worst = null; timed(); }]);
+    // The music stays as it is, so you can try the same thing at another speed
+    const change = fn => () => { fn(saved, level); save(); describe(); say(''); ready(again); };
+    const speed = [canSlow(saved, level) && ['Slower', change(slower)], step().bpm < step().full && ['Faster', change(faster)]];
+    // After a poor attempt the main button is the repair, not another try
+    const replay = level.spec ? ['Same music again', go] : ['Play again', timed];
+    if (again && !moved && move === 'slower') return buttons(['Slow it down', () => { slower(saved, level); save(); move = 'again'; describe(); say(''); demo(); }, true], replay, ['Listen', hear]);
+    if (again && !moved && move === 'fix') return buttons([`Fix bars ${barNames(music.hard)}`, startFixing, true], replay, ['Listen', hear], ...speed);
+    if (again && move === 'listen' && !level.ear && !level.improv) return buttons(['Hear it first', () => { move = 'again'; hear(); }, true], !moved && replay);
+    if (level.spec) {
+      if (!again) return buttons(['Start', go, true], ...speed);
+      return move === 'on' ? buttons([orStep('New music'), fresh, true], replay, ['Listen', hear], ...speed) : buttons([...replay, true], ['Listen', hear], ...speed);
+    }
+    if (!level.score) return buttons([again ? orStep('Go again') : 'Start', () => { climbed = false; go(); }, true]);
+    const start = ['Start', () => { climbed = false; timed(); }];
+    if (strand.id === 'pieces' && !tried && !heard && !isLearned(saved, level) && saved.steps[level.id] == null && !saved.fails[level.id]) return buttons(['Listen first', hear, true], start, ...speed);
+    buttons([again ? orStep('Play again') : 'Start', () => { climbed = false; if (again) newMusic(); timed(); }, true], ['Listen', hear], ...speed);
   }
   const mount = next => { stop(); root.dispatchEvent(new CustomEvent('level', { detail: next })); };
   const stop = () => { halt(); keys.off(); };
@@ -390,12 +509,12 @@ function practice(strand, level, root) {
 }
 
 // ---------- screens ----------
-function levelScreen(strand, level, { left, onNext, nextLabel, count }) {
+function levelScreen(strand, level, { left, onNext, nextLabel, count, onLevel }) {
   let stop = () => {};
   const root = h('div'), title = h('h1'), clock = h('span', { className: 'clock' });
   const next = num(5, h('button', { onclick: onNext }, nextLabel));
   const show = l => { stop(); title.textContent = l.title; stop = practice(strand, l, root); };
-  root.addEventListener('level', e => show(e.detail));
+  root.addEventListener('level', e => (onLevel ? onLevel(e.detail) : show(e.detail)));
   let remaining = left;
   const tick = () => {
     if (document.hidden) return;
@@ -417,6 +536,22 @@ function levelScreen(strand, level, { left, onNext, nextLabel, count }) {
   scrollTo(0, 0);
 }
 
+function lessonScreen(lesson, onEnd) {
+  leave();
+  const root = h('div');
+  app.replaceChildren(h('div', { className: 'top' }, h('h1', {}, lesson.title), h('span', { className: 'clock' }, 'Theory')), root);
+  const stop = teach({ h, num, keyboard, onEnd: (finished, slips) => {
+    saved.lessons[lesson.id] ||= finished ? 'done' : 'skipped';
+    if (finished) saved.lessons[lesson.id] = 'done';
+    record({ part: 'Theory', title: lesson.title, result: finished ? `Finished, ${slips} slips on the way.` : 'Skipped.' });
+    leave(); leave = () => {};
+    onEnd();
+  } }, lesson, root);
+  const timer = setInterval(() => { if (!document.hidden) dayOf(today()).seconds++; }, 1000);
+  leave = () => { clearInterval(timer); stop(); save(); };
+  scrollTo(0, 0);
+}
+
 function session() {
   const day = dayOf(today());
   const i = strands.findIndex(s => !day.blocks[s.id]);
@@ -425,12 +560,18 @@ function session() {
   const done = () => { day.blocks[strand.id] = true; save(); leave(); leave = () => {}; session(); };
   // Start with something due for review, then the level being learned
   const review = strand.id !== 'improvising' && dueReview(saved, strand.levels, today());
-  const now = current(saved, strand.levels), spent = (day.spent ||= {});
+  const spent = (day.spent ||= {});
   const total = strand.minutes * 60;
-  const open = (level, label, onNext) => levelScreen(strand, level, { left: Math.max(0, total - (spent[strand.id] || 0)), onNext, nextLabel: label, count: () => { spent[strand.id] = (spent[strand.id] || 0) + 1; } });
+  const open = (level, label, onNext) => levelScreen(strand, level, { onLevel: () => learn(), left: Math.max(0, total - (spent[strand.id] || 0)), onNext, nextLabel: label, count: () => { spent[strand.id] = (spent[strand.id] || 0) + 1; } });
   const after = strands[i + 1] ? `Go to ${strands[i + 1].title.toLowerCase()}` : 'Finish for today';
-  if (review && review !== now) open(review, 'Go to today’s level', () => { leave(); open(now, after, done); });
-  else open(now, after, done);
+  // Theory comes right before the level that needs it, and doesn't use up the time for this part
+  const learn = () => {
+    leave(); leave = () => {};
+    const now = current(saved, strand.levels), [lesson] = lessonsFor(saved, now);
+    if (lesson) lessonScreen(lesson, learn); else open(now, after, done);
+  };
+  if (review && review !== current(saved, strand.levels)) open(review, 'Go to today’s level', learn);
+  else learn();
 }
 
 function home() {
@@ -439,12 +580,19 @@ function home() {
   const finished = strands.every(s => blocks[s.id]), begun = strands.some(s => blocks[s.id]);
   const week = Array.from({ length: 7 }, (_, i) => addDays(today(), i - 6));
   const total = strands.reduce((a, s) => a + s.minutes, 0);
+  // A lesson several parts need is counted once, where it will come up
+  const counted = new Set();
+  const theory = s => {
+    const coming = blocks[s.id] ? [] : lessonsFor(saved, current(saved, s.levels)).filter(l => !counted.has(l)), n = coming.length;
+    coming.forEach(l => counted.add(l));
+    return n && `Starts with ${n === 1 ? 'a short lesson' : `${n} short lessons`}`;
+  };
   const { button, problem } = connector();
   app.replaceChildren(...[
     h('h1', {}, finished ? 'Done for today' : 'Today’s practice'),
     h('p', { className: 'dim' }, finished ? `You practised for ${Math.round(day.seconds / 60)} minutes. Anything more is a bonus.` : `${total} minutes in five parts. Stop between parts if you need to, and it will pick up where you left off.`),
     h('ul', { className: 'rows' }, ...strands.map(s => h('li', {},
-      h('strong', {}, s.title), h('span', {}, `${current(saved, s.levels).title}`, h('div', { className: 'dim' }, s.why)),
+      h('strong', {}, s.title), h('span', {}, `${current(saved, s.levels).title}`, h('div', { className: 'dim' }, theory(s) || s.why)),
       blocks[s.id] ? h('span', { className: 'end ok' }, 'Done') : h('span', { className: 'end' }, `${s.minutes} min`)))),
     h('div', { className: 'actions' },
       !connected() ? button : finished
@@ -468,7 +616,10 @@ function levels() {
   const box = h('textarea', { placeholder: 'Paste a backup here to restore it' });
   box.setAttribute('aria-label', 'Backup');
   const told = h('p', { className: 'dim' }, 'Progress is kept in this browser only. Use a backup to move it to another device.');
-  const all = strands.flatMap(s => s.levels);
+  const parts = [{ id: 'theory', title: 'Theory', levels: lessons }, ...strands];
+  const finished = l => isLearned(saved, l) || saved.lessons[l.id] === 'done';
+  const nowIn = s => s.levels.find(l => !finished(l)) || s.levels[s.levels.length - 1];
+  const all = parts.flatMap(s => s.levels);
   let at = Math.max(0, all.findIndex(l => l.id === (chosen || current(saved, strands[0].levels).id)));
   const choose = i => {
     document.getElementById(`row-${all[at].id}`).classList.remove('chosen');
@@ -479,8 +630,8 @@ function levels() {
     row.scrollIntoView({ block: 'center' });
   };
   const nextPart = () => {
-    const s = strands[(strands.findIndex(x => x.levels.includes(all[at])) + 1) % strands.length];
-    choose(all.indexOf(current(saved, s.levels)));
+    const s = parts[(parts.findIndex(x => x.levels.includes(all[at])) + 1) % parts.length];
+    choose(all.indexOf(nowIn(s)));
   };
   const bar = h('div', { className: 'actions sticky' },
     num(1, h('button', { className: 'main', onclick: () => { piano.wake(); go(`#level/${all[at].id}`); } }, 'Open marked level')),
@@ -492,9 +643,9 @@ function levels() {
     h('h1', {}, 'All levels'),
     h('p', { className: 'dim' }, 'Already know something? Open a later level and pass it. Everything before it is then marked as learned.'),
     bar,
-    ...strands.flatMap(s => [h('h2', {}, s.title), h('ul', { className: 'rows' }, ...s.levels.map((l, i) => h('li', { id: `row-${l.id}` },
-      h('span', { className: isLearned(saved, l) ? 'ok' : 'dim' }, isLearned(saved, l) ? 'Learned' : l === current(saved, s.levels) ? 'Learning now' : `Level ${i + 1}`),
-      h('span', {}, l.title, l.teaches ? h('div', { className: 'dim' }, `Teaches ${l.teaches}`) : null),
+    ...parts.flatMap(s => [h('h2', {}, s.title), h('ul', { className: 'rows' }, ...s.levels.map((l, i) => h('li', { id: `row-${l.id}` },
+      h('span', { className: finished(l) ? 'ok' : 'dim' }, finished(l) ? (s.id === 'theory' ? 'Done' : 'Learned') : s.id === 'theory' ? `Lesson ${i + 1}` : l === nowIn(s) ? 'Learning now' : `Level ${i + 1}`),
+      h('span', {}, l.title, l.teaches ? h('div', { className: 'dim' }, `Teaches ${l.teaches}. A step towards ${l.leads}.`) : null),
       h('button', { onclick: () => { piano.wake(); chosen = l.id; go(`#level/${l.id}`); } }, 'Open'))))]),
     h('h2', {}, 'Backup'), told, box,
     h('div', { className: 'actions' },
@@ -504,7 +655,7 @@ function levels() {
           const data = JSON.parse(box.value);
           if (data.version !== 1 || !data.learned || !data.days || !data.steps || !data.fails) throw 0;
           if (!confirm('Replace the progress in this browser with the backup?')) return;
-          saved = data; save(); levels(); scrollTo(0, 0);
+          saved = { ...fresh(), ...data }; save(); levels(); scrollTo(0, 0);
         } catch { told.textContent = 'That isn’t a backup from this app, so nothing was changed.'; }
       } }, 'Restore'),
       h('a', { href: 'test.html' }, 'Test the piano connection')),
@@ -573,6 +724,8 @@ function route() {
   if (name === 'levels') return levels();
   if (name === 'feedback') return feedback(id);
   if (name === 'level') {
+    const lesson = lessons.find(l => l.id === id);
+    if (lesson) return lessonScreen(lesson, () => go('#levels'));
     const s = strands.find(x => x.levels.some(l => l.id === id));
     if (s) return levelScreen(s, s.levels.find(l => l.id === id), { onNext: () => go('#levels'), nextLabel: 'Back to all levels' });
   }

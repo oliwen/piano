@@ -35,7 +35,7 @@ export function timedDetail({ notes, result, beatMs, pedal = [], start = 0 }) {
 }
 
 const headline = a => {
-  const how = [a.hands, a.bpm && `click at ${a.bpm}`, a.tempo && `played at ${a.tempo}`, a.bar && `bar ${a.bar} only`].filter(Boolean).join(', ');
+  const how = [a.hands, a.bpm && `click at ${a.bpm}`, a.tempo && `played at ${a.tempo}`, a.bar && `${String(a.bar).includes('and') ? 'bars' : 'bar'} ${a.bar} only`].filter(Boolean).join(', ');
   return `${a.part}: ${a.title}${how ? ` (${how})` : ''}. ${a.result}`;
 };
 

@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { build, generate, midi, targets } from '../js/music.js';
-import { strands, reading, technique, pieces, chordNotes } from '../js/levels.js';
-import { scoreTimed, pedalling, dynamics, weakFinger, scoreWaiting } from '../js/scoring.js';
+import { build, generate, midi, targets, echoes, whereIs, noteName } from '../js/music.js';
+import { strands, reading, technique, pieces, ear, chordNotes } from '../js/levels.js';
+import { lessons, lessonsFor } from '../js/lessons.js';
+import { scoreTimed, soundingTimes, mistakes, pedalling, dynamics, weakFinger, scoreWaiting, hardBar, nextMove } from '../js/scoring.js';
 import { playedTempo, timedDetail, buildReport } from '../js/report.js';
-import { fresh, applyResult, current, dueReview, addDays } from '../js/progress.js';
+import { fresh, applyResult, current, dueReview, addDays, playing, canSlow, slower, startFix, fixTempo, fixResult, guide } from '../js/progress.js';
 
 const fullBars = (b, name) => {
   for (const hand of ['r', 'l']) {
@@ -28,10 +29,10 @@ test('a finger never plays two different notes in a row, except by a deliberate 
   const found = [];
   for (const l of [...technique, ...pieces]) for (const h of ['r', 'l']) {
     const evs = build(l.score)[h].filter(e => !e.rest);
-    evs.forEach((e, i) => { const p = evs[i - 1]; if (p && p.fingers === e.fingers && p.midis[0] !== e.midis[0]) found.push(`${l.id} ${h} bar ${e.bar + 1}`); });
+    evs.forEach((e, i) => { const p = evs[i - 1]; if (p && e.midis.length === 1 && p.fingers === e.fingers && p.midis[0] !== e.midis[0]) found.push(`${l.id} ${h} bar ${e.bar + 1}`); });
   }
-  // Twinkle moves the hand between two phrases, after a long note
-  assert.deepEqual(found, ['p-twinkle r bar 3', 'p-twinkle r bar 11']);
+  // These move the hand between phrases or after a long note, and their tips say so. Chord shapes may slide.
+  assert.deepEqual(found, ['p-twinkle r bar 3', 'p-twinkle r bar 11', 'p-grace r bar 5', 'p-greensleeves r bar 9']);
 });
 test('generated reading stays in range, fills bars and ends on the key note', () => {
   for (const l of reading) for (let i = 0; i < 200; i++) {
@@ -112,4 +113,185 @@ test('attempt detail and report', () => {
   const text = buildReport('2026-12-29', { note: 'Wrist hurt', attempts: [a] }, { minutes: 30, earlier: [['2026-12-28', { attempts: [a] }]], learned: ['X'], levels: [['Technique', ['X', 'Y']]] });
   for (const bit of ['click at 60, played at', 'Wrist hurt', '### 2026-12-28', 'Learned: X', '- Technique: X; Y']) assert.ok(text.includes(bit), bit);
   assert.ok(!/undefined|NaN|null/.test(text));
+});
+
+test('echo exercises can’t be guessed', () => {
+  for (const l of ear.filter(x => x.ear.type === 'echo')) {
+    const all = echoes(l.ear), pool = l.ear.pool.split(' ').map(midi);
+    assert.ok(all.length >= 3, `${l.id} has ${all.length} answers`);
+    assert.equal(new Set(all.map(String)).size, all.length);
+    assert.ok(all.every(p => p[0] === 60 && p.length === l.ear.length && p.every(n => pool.includes(n))), l.id);
+  }
+});
+test('note length counts', () => {
+  const want = exp.map(e => ({ ...e, len: 1000 })), end = 4000;
+  const run = (held, pedal = []) => { const p = play(x => ({ ...x, held })); soundingTimes(p, pedal, end); return scoreTimed(want, p, 1000); };
+  assert.ok(run(950).strong);
+  assert.ok(run(600).pass, 'slightly detached is fine');
+  assert.ok(!run(30).pass);
+  assert.equal(run(30).short, 4);
+  assert.ok(run(30, [{ down: true, t: -10 }]).pass, 'the pedal can hold the notes');
+  assert.ok(!run(30, [{ down: true, t: -10 }, { down: false, t: 5 }]).pass, 'a pedal that is up can’t');
+  assert.equal(run(1900).long, 4);
+  const last = play((p, i) => ({ ...p, held: i < 3 ? 950 : undefined }));
+  soundingTimes(last, [], end);
+  assert.ok(scoreTimed(want, last, 1000).strong, 'a last note still held is full length');
+});
+test('one slip is allowed in a short exercise, two are not', () => {
+  const want = Array.from({ length: 8 }, (_, i) => ({ midi: 60 + i, t: i * 1000 }));
+  const wrong = n => want.map((e, i) => ({ ...e, v: 60, midi: i < n ? 40 : e.midi }));
+  assert.ok(scoreTimed(want, wrong(1), 1000).pass);
+  assert.ok(!scoreTimed(want, wrong(1), 1000).strong);
+  assert.ok(!scoreTimed(want, wrong(2), 1000).pass);
+  assert.ok(!scoreTimed(want.slice(0, 3), wrong(1).slice(0, 3), 1000).pass, 'not in a single bar');
+});
+test('tempo drops when it’s too hard and comes back with passes', () => {
+  const s = fresh(), l = technique[0], day = '2026-12-31', fail = { pass: false }, pass = { pass: true };
+  assert.deepEqual([1, 2, 3].map(() => applyResult(s, technique, l, fail, day)), ['stay', 'stay', 'slower']);
+  assert.equal(playing(s, l).bpm, 51);
+  assert.equal(applyResult(s, technique, l, pass, day), 'faster');
+  assert.equal(playing(s, l).bpm, 60);
+  assert.equal(applyResult(s, technique, l, pass, day), 'up');
+  while (canSlow(s, l)) slower(s, l);
+  assert.equal(playing(s, l).bpm, 30);
+  assert.equal(slower(s, l), false);
+  assert.ok(!canSlow(s, reading[0]), 'nothing to slow without a beat');
+});
+test('a failed review slows down, and only full tempo counts as reviewed', () => {
+  const s = fresh(), l = technique[0];
+  s.learned[l.id] = { stage: 2, due: '2027-01-01' };
+  assert.equal(applyResult(s, technique, l, { pass: false }, '2027-01-01'), 'review-slower');
+  assert.equal(playing(s, l).bpm, 78);
+  assert.equal(applyResult(s, technique, l, { pass: true }, '2027-01-02'), 'faster');
+  assert.equal(s.learned[l.id].due, '2027-01-02');
+  assert.equal(applyResult(s, technique, l, { pass: true }, '2027-01-02'), 'reviewed');
+});
+test('pieces speed up by less than 20% at a time with hands together', () => {
+  for (const p of pieces) {
+    const both = p.steps.filter(x => x.hands === 'both').map(x => x.bpm);
+    both.slice(1).forEach((b, i) => assert.ok(b > both[i] && b / both[i] < 1.2, `${p.id} ${both[i]} to ${b}`));
+  }
+  assert.deepEqual(pieces.map(p => p.steps.at(-1).bpm), [80, 80, 88, 76, 88, 72, 69, 84, 96, 96, 84, 80, 80, 100, 104, 92, 84]);
+});
+
+test('mistakes name the key played instead, or nothing', () => {
+  const played = [exp[0], { midi: 63, t: 1050 }, exp[3]].map(e => ({ ...e, v: 60 }));
+  assert.deepEqual(mistakes(exp, scoreTimed(exp, played, 1000), 1000), [{ index: 1, played: 63 }, { index: 2, played: null }]);
+});
+test('keys are described from middle C', () => {
+  assert.deepEqual([60, 67, 72, 74, 48, 43].map(whereIs), ['middle C', 'the G above middle C', 'the C above middle C', 'the second D above middle C', 'the C below middle C', 'the second G below middle C']);
+});
+
+test('lessons are well formed and tied to real levels', () => {
+  const ids = strands.flatMap(x => x.levels.map(l => l.id));
+  for (const l of lessons) {
+    l.before.forEach(id => assert.ok(ids.includes(id), `${l.id}: ${id}`));
+    l.cards.forEach((c, i) => {
+      const at = `${l.id} card ${i + 1}`;
+      assert.equal([c.tap, c.choose, c.together, c.play || c.staff].filter(Boolean).length, 1, at);
+      if (c.choose) assert.ok(c.choose[c.answer] && c.choose.length <= 3 && c.hint, at);
+      if (c.staff || c.picture) fullBars(build(c.staff || c.picture), at);
+      if (c.tap) fullBars(build({ time: c.time, rh: c.tap.replace(/x/g, 'G4') }), at);
+      if (c.fingers) assert.equal(c.fingers.length, (c.play || c.together).split(' ').length, at);
+      for (const n of [c.play, c.together, c.listen].filter(Boolean).join(' ').split(/[ +]/).filter(Boolean)) assert.ok(midi(n) >= 36 && midi(n) <= 84, at);
+    });
+  }
+});
+test('theory arrives before the level that needs it, once', () => {
+  const s = fresh();
+  assert.deepEqual(lessonsFor(s, technique[0]).map(l => l.id), ['l-keys', 'l-fingers', 'l-beat', 'l-treble']);
+  s.lessons = { 'l-keys': 'done', 'l-fingers': 'skipped', 'l-beat': 'done', 'l-treble': 'done' };
+  assert.deepEqual(lessonsFor(s, pieces[0]).map(l => l.id), ['l-bass', 'l-rests']);
+  // No piece or exercise uses a rest, short note, dot, sharp or three-time that hasn't been explained
+  const needs = { 'l-eighths': b => b.events.some(e => e.dur[0] === 'e'), 'l-dotted': b => b.events.some(e => e.dur === 'qd'), 'l-rests': b => b.events.some(e => e.rest), 'l-sharps': b => b.key !== 'C' || b.events.some(e => e.pitches.some(p => p.includes('#'))), 'l-flats': b => b.key === 'F', 'l-symbols': b => !!b.chords, 'l-inversions': b => b.r.some(e => e.midis.length === 3 && e.midis[2] - e.midis[0] > 7), 'l-three': b => b.time === 3, 'l-bass': b => b.l.length > 0, 'l-low': b => b.l.some(e => e.midis.some(m => m < 48)), 'l-high': b => b.r.some(e => e.midis.some(m => m > 69)), 'l-offbeat': b => b.events.some((e, i, all) => e.dur === 'qd' && all[i + 1]?.dur === 'qd') };
+  for (const list of [technique, pieces, reading]) for (const [id, used] of Object.entries(needs)) {
+    const first = list.find(l => used(build(l.score || generate(l.spec))));
+    if (!first) continue;
+    const by = list.findIndex(l => lessons.find(x => x.id === id).before.includes(l.id));
+    assert.ok(by >= 0 && by <= list.indexOf(first), `${id} is needed by ${first.id}`);
+  }
+});
+test('the hard bar is the one with most missed notes, then the most unsteady one', () => {
+  const notes = [0, 0, 1, 1, 2, 2].map(bar => ({ bar })), hit = { dt: 0 };
+  assert.equal(hardBar(notes, { hits: Array(6).fill(hit), off: [0, 0, 0, 0, 0, 0] }), null);
+  assert.equal(hardBar(notes, { hits: [hit, hit, hit, hit, null, hit], off: [0, 0, 130, 0, 0, 0] }).bar, 2);
+  const late = hardBar(notes, { hits: Array(6).fill(hit), off: [0, 0, 130, 160, 0, -125] });
+  assert.deepEqual([late.bar, late.late, late.early, late.worst], [1, 2, 0, 3]);
+});
+test('what comes next depends on how it went', () => {
+  const r = { pass: false, right: 8, extras: 0, accuracy: 0.8, steady: 0.9 };
+  assert.equal(nextMove({ ...r, pass: true }, null), 'on');
+  assert.equal(nextMove(r, { bar: 1 }), 'fix');
+  assert.equal(nextMove({ ...r, accuracy: 0.5 }, { bar: 1 }), 'slower');
+  assert.equal(nextMove({ ...r, accuracy: 1, steady: 0.3 }, { bar: 1 }), 'slower');
+  assert.equal(nextMove(r, null), 'again');
+  assert.equal(nextMove({ ...r, right: 0, accuracy: 0 }, { bar: 0 }), 'again', 'silence is not a reason to slow down');
+  assert.equal(nextMove({ ...r, notesRight: true }, { bar: 1 }), 'again', 'only the loudness or the pedal was missing');
+});
+test('unsteady notes are measured from the player’s own beat', () => {
+  const expected = [0, 1, 2, 3, 4, 5].map(i => ({ midi: 60 + i, t: i * 1000 }));
+  const r = scoreTimed(expected, expected.map((e, i) => ({ midi: e.midi, t: e.t + 50 + (i === 3 ? 200 : 0), v: 60 })), 1000);
+  assert.deepEqual(r.off, [0, 0, 0, 200, 0, 0]);
+});
+test('repairing bars: slow until clean twice, then once at full tempo', () => {
+  const fix = startFix(66);
+  assert.equal(fixTempo(fix), 56);
+  assert.equal(fixResult(fix, true), 'once-more');
+  assert.equal(fixResult(fix, false), 'again');
+  assert.equal(fixResult(fix, true), 'once-more', 'a slip starts the count again');
+  assert.equal(fixResult(fix, true), 'faster');
+  assert.equal(fixTempo(fix), 66);
+  assert.equal(fixResult(fix, false), 'again');
+  assert.equal(fixResult(fix, false), 'slower');
+  assert.equal(fixTempo(fix), 56);
+  fixResult(fix, true); fixResult(fix, true);
+  assert.equal(fixResult(fix, true), 'done');
+  const slowest = startFix(30);
+  assert.equal(fixTempo(slowest), 30);
+  assert.equal(fixResult(slowest, false), 'again');
+  assert.equal(fixResult(slowest, false), 'again', 'never below 30');
+  assert.equal(fixResult(slowest, true), 'done');
+});
+test('the arrow fades with each step, and help returns when it gets hard', () => {
+  const s = fresh(), level = reading.find(l => l.id === 'r-dotted');
+  assert.equal(guide(s, level), 'arrow');
+  s.steps[level.id] = 1;
+  assert.equal(guide(s, level), 'bar');
+  s.steps[level.id] = 2;
+  assert.equal(guide(s, level), 'none');
+  assert.equal(guide(s, level, true), 'bar', 'while repairing bars');
+  slower(s, level);
+  assert.equal(guide(s, level), 'bar', 'while slowed down');
+  s.slow = {}; s.learned[level.id] = { stage: 0, due: '2026-12-30' };
+  assert.equal(guide(s, level), 'none', 'in a review');
+  assert.equal(guide(fresh(), pieces[0]), 'arrow', 'pieces keep it');
+});
+test('reading says where each hand goes, and F major has B flat', () => {
+  const tip = id => reading.find(l => l.id === id).tips[0];
+  assert.match(tip('r-treble'), /right thumb on middle C\./);
+  assert.match(tip('r-high'), /right thumb on the C above middle C\./);
+  assert.match(tip('r-low'), /left little finger on the second G below middle C\./);
+  assert.match(tip('r-together'), /right thumb on middle C, left little finger on the C below middle C\./);
+  assert.equal(noteName(midi('Bb4'), 'F'), 'B♭');
+  assert.equal(noteName(midi('A#4')), 'A♯');
+});
+test('chord names match the music', () => {
+  const named = pieces.filter(p => p.score.chords);
+  assert.deepEqual(named.map(p => p.id), ['p-close', 'p-chords', 'p-canon', 'p-ballad', 'p-offbeat']);
+  for (const p of named) {
+    const b = build(p.score);
+    assert.equal(b.chords.length, b.bars, p.id);
+    b.chords.forEach((names, bar) => names.forEach((name, i) => {
+      const at = `${p.id} bar ${bar + 1} ${name}`, from = (bar + i / names.length) * b.time, to = from + b.time / names.length;
+      const tones = [0, name.endsWith('m') ? 3 : 4, 7].map(n => (midi(`${name[0]}4`) + n) % 12);
+      assert.equal(b.l.find(e => e.beat === from).midis[0] % 12, tones[0], at);
+      for (const e of [...b.l, ...b.r.filter(x => x.midis.length > 1)]) if (e.beat >= from && e.beat < to) for (const m of e.midis) assert.ok(tones.includes(m % 12) || p.id === 'p-offbeat', at);
+    }));
+  }
+});
+test('inversions come before the pieces and ear levels that build on them', () => {
+  const order = ear.map(l => l.id);
+  assert.equal(order.indexOf('e-inversions'), order.indexOf('e-chords') + 1);
+  const s = fresh();
+  assert.deepEqual(lessonsFor(s, pieces.find(p => p.id === 'p-close')).map(l => l.id), ['l-chords', 'l-minor', 'l-inversions', 'l-symbols']);
 });
