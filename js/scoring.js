@@ -13,7 +13,7 @@ export function scoreTimed(expected, played, beatMs) {
     });
     if (best < 0) return null;
     used.add(best);
-    return { dt: played[best].t - e.t, v: played[best].v };
+    return { dt: played[best].t - e.t, v: played[best].v, held: played[best].held };
   });
   const good = hits.filter(Boolean);
   // A constant delay comes from the speakers or the device, not from the player
@@ -25,7 +25,7 @@ export function scoreTimed(expected, played, beatMs) {
   const accuracy = Math.max(0, (good.length - extras * 0.5) / expected.length);
   const steady = good.length ? errors.filter(e => e <= limit).length / good.length : 0;
   return {
-    hits, extras, accuracy, steady, drift: Math.round(mean(errors)), late: raw - offset,
+    hits, extras, extraNotes: played.filter((_, i) => !used.has(i)), accuracy, steady, drift: Math.round(mean(errors)), late: raw - offset,
     right: good.length, total: expected.length,
     pass: accuracy >= 0.9 && steady >= 0.8,
     strong: accuracy >= 0.97 && steady >= 0.92,

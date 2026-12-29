@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { build, generate, midi, targets } from '../js/music.js';
 import { strands, reading, technique, pieces, chordNotes } from '../js/levels.js';
 import { scoreTimed, pedalling, dynamics, weakFinger, scoreWaiting } from '../js/scoring.js';
+import { playedTempo, timedDetail, buildReport } from '../js/report.js';
 import { fresh, applyResult, current, dueReview, addDays } from '../js/progress.js';
 
 const fullBars = (b, name) => {
@@ -88,4 +89,27 @@ test('progress: steps, skipping ahead, review', () => {
 test('chords and targets', () => {
   assert.deepEqual(chordNotes('Am'), [69, 72, 76]);
   assert.equal(targets(build(technique[2].score))[0].notes.length, 2);
+});
+
+test('played tempo is measured, not assumed', () => {
+  const at = ms => [0, 1, 2, 3, 4, 5, 6, 7].map(b => ({ beat: b, t: b * ms }));
+  assert.equal(playedTempo(at(1000)), 60);
+  assert.equal(playedTempo(at(960)), 62.5);
+  assert.equal(playedTempo(at(1000).slice(0, 3)), null, 'too few notes to say');
+});
+test('attempt detail and report', () => {
+  const notes = build({ rh: 'q C4/1 D4/2 E4/3 F4/4 | G4/5 F4/4 E4/3 D4/2' }).notes;
+  const start = 5000, want = notes.map(n => ({ midi: n.midi, t: start + n.beat * 1000 }));
+  const played = want.filter((_, i) => i !== 5).map((e, i) => ({ midi: e.midi, t: e.t - i * 20, v: 50 + i, held: 900 }));
+  played.push({ midi: 70, t: start + 2500, v: 40 });
+  const d = timedDetail({ notes, result: scoreTimed(want, played, 1000), beatMs: 1000, start, pedal: [{ down: true, t: start + 1000 }] });
+  assert.ok(d.tempo > 60, 'rushing shows as a faster tempo');
+  assert.match(d.lines[0], /^bar 1 \(average -30 ms\): C4R1 0 v50 h90, D4R2 -20 v51 h90/);
+  assert.match(d.lines[1], /F4R4 MISSED/);
+  assert.equal(d.lines[2], 'extra notes: A#4 at beat 3.5');
+  assert.equal(d.lines[3], 'pedal: down 2.00');
+  const a = { at: '18:00', part: 'Technique', title: 'Five fingers', bpm: 60, result: 'Passed.', ...d };
+  const text = buildReport('2026-12-29', { note: 'Wrist hurt', attempts: [a] }, { minutes: 30, earlier: [['2026-12-28', { attempts: [a] }]], learned: ['X'], levels: [['Technique', ['X', 'Y']]] });
+  for (const bit of ['click at 60, played at', 'Wrist hurt', '### 2026-12-28', 'Learned: X', '- Technique: X; Y']) assert.ok(text.includes(bit), bit);
+  assert.ok(!/undefined|NaN|null/.test(text));
 });

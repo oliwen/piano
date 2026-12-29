@@ -74,15 +74,28 @@ export function draw(box, built, { fingers = 'all' } = {}) {
   shade.setAttribute('class', 'barshade');
   shade.setAttribute('visibility', 'hidden');
   svg.prepend(shade);
+  // The note to play now: a band behind it and an arrow above it, so it doesn't rely on colour
+  const pointer = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+  pointer.setAttribute('class', 'pointer');
+  svg.prepend(pointer);
   return {
-    mark(ev, cls) { const el = els.get(ev); if (el) { el.classList.remove('good', 'bad', 'now'); if (cls) el.classList.add(cls); } },
-    clear() { els.forEach(el => el?.classList.remove('good', 'bad', 'now')); },
+    mark(ev, cls) { const el = els.get(ev); if (el) { el.classList.remove('good', 'bad', 'now', 'past'); if (cls) el.classList.add(cls); } },
+    clear() { els.forEach(el => el?.classList.remove('good', 'bad', 'now', 'past')); pointer.innerHTML = ''; },
+    point(evs) {
+      pointer.innerHTML = '';
+      if (!evs) return;
+      const b = boxes[evs[0].bar], heads = evs.map(e => els.get(e).querySelector('.vf-notehead').getBBox());
+      const mid = heads.reduce((a, r) => a + r.x + r.width / 2, 0) / heads.length;
+      pointer.innerHTML = `<rect x="${mid - 15}" y="${b.y + 6}" width="30" height="${b.h - 6}" rx="6"/><path d="M${mid - 9} ${b.y - 10}h18l-9 12z"/>`;
+      pointer.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    },
     bar(i) {
       const b = boxes[i];
       shade.setAttribute('visibility', b ? 'visible' : 'hidden');
       if (!b) return;
       shade.setAttribute('x', b.x); shade.setAttribute('y', b.y);
       shade.setAttribute('width', b.w); shade.setAttribute('height', b.h);
+      shade.scrollIntoView({ block: 'center', behavior: 'smooth' });
     },
   };
 }

@@ -3,7 +3,32 @@ const listeners = new Set();
 let access, ctx, live = [];
 export const state = { inputs: [], outputs: [], onchange: () => {} };
 export const onInput = fn => { listeners.add(fn); return () => listeners.delete(fn); };
-const emit = e => listeners.forEach(fn => fn(e));
+// Between exercises the six lowest white keys steer the app. While you play, all 88 keys are
+// notes, and only pairs with the very lowest key work: 1+2 stops, 1+3 replays in ear exercises.
+const MENU = [21, 23, 24, 26, 28, 29];
+const low = new Set();
+let menu = () => {}, playing = false, endedAt = -Infinity;
+export const onMenu = fn => { menu = fn; };
+export function setPlaying(on) {
+  if (playing && !on) endedAt = performance.now();
+  playing = on;
+  document.body.classList.toggle('playing', on);
+}
+const emit = e => {
+  if (e.type === 'off') low.delete(e.midi);
+  if (e.type === 'on') {
+    if (e.midi <= 24) low.add(e.midi);
+    for (const [other, name] of [[23, '1+2'], [24, '1+3']]) {
+      if (low.has(21) && low.has(other) && (e.midi === 21 || e.midi === other) && menu(name)) return;
+    }
+    if (!playing && e.midi <= 29) {
+      // A last low note played late must not press a button
+      if (MENU.includes(e.midi) && performance.now() - endedAt > 1000) menu(String(MENU.indexOf(e.midi) + 1));
+      return;
+    }
+  }
+  listeners.forEach(fn => fn(e));
+};
 
 function message(e) {
   const [s, a, b] = e.data;
@@ -17,6 +42,7 @@ function message(e) {
 }
 
 function refresh() {
+  low.clear();
   state.inputs = []; state.outputs = [];
   access.inputs.forEach(p => { if (p.state !== 'disconnected') { p.onmidimessage = message; state.inputs.push(p); } });
   access.outputs.forEach(p => { if (p.state !== 'disconnected') state.outputs.push(p); });
@@ -55,7 +81,7 @@ function tone(freq, start, length, peak, type) {
   live.push(o);
   o.onended = () => { live = live.filter(x => x !== o); };
 }
-export function click(t, strong) { tone(strong ? 1500 : 1000, when(t), 0.05, 0.25, 'square'); }
+function click(t, strong) { tone(strong ? 1500 : 1000, when(t), 0.05, 0.25, 'square'); }
 
 // Collects everything scheduled for one exercise so it can be stopped at once
 export function timeline() {
@@ -69,7 +95,11 @@ export function timeline() {
       at(t, () => { sounding.add(midi); state.outputs.forEach(p => p.send([0x90, midi, v])); });
       at(t + ms, () => { sounding.delete(midi); state.outputs.forEach(p => p.send([0x80, midi, 0])); });
     },
-    click,
+    // Browsers keep sound off until the page is touched, so until then the piano ticks instead
+    click(t, strong) {
+      if (ctx.state === 'running' || !state.outputs.length || navigator.userActivation?.hasBeenActive) click(t, strong);
+      else this.note(strong ? 108 : 103, t, 60, strong ? 50 : 34);
+    },
     stop() {
       if (stopped) return;
       stopped = true;

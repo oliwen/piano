@@ -2,6 +2,7 @@ import { build, generate, targets, midi, noteName } from './music.js';
 import { strands, chordNotes, chordLabel } from './levels.js';
 import { scoreTimed, scoreWaiting, weakFinger, dynamics, pedalling } from './scoring.js';
 import { fresh, applyResult, current, stepOf, isLearned, dueReview, dayKey, addDays } from './progress.js';
+import { buildReport, timedDetail, fullName } from './report.js';
 import * as piano from './piano.js';
 import { draw } from './staff.js';
 
@@ -12,6 +13,19 @@ const h = (tag, props = {}, ...kids) => {
   el.append(...kids.filter(k => k != null));
   return el;
 };
+// A numbered button can be pressed with that white key, counted from the far left of the piano
+const num = (key, el) => { el.dataset.key = key; return el; };
+let lastMenu = -Infinity;
+piano.onMenu(key => {
+  const now = performance.now();
+  const button = document.querySelector(`[data-key="${key}"]`);
+  if (!button || (key.length === 1 && now - lastMenu < 300)) return false;
+  lastMenu = now;
+  button.click();
+  return true;
+});
+addEventListener('pointerdown', () => piano.wake());
+
 const load = () => { try { return JSON.parse(localStorage.getItem(KEY)) || fresh(); } catch { return fresh(); } };
 let saved = load();
 const save = () => localStorage.setItem(KEY, JSON.stringify(saved));
@@ -20,12 +34,28 @@ const dayOf = key => (saved.days[key] ||= { seconds: 0, blocks: {} });
 const seconds = key => saved.days[key]?.seconds || 0;
 let leave = () => {};
 
+// ---------- recordings: every attempt, kept in this browser for the last 30 practice days ----------
+const TAPES = 'piano-recordings';
+const loadTapes = () => { try { return JSON.parse(localStorage.getItem(TAPES)) || {}; } catch { return {}; } };
+let tapes = loadTapes(), tapeProblem = false;
+function saveTapes() {
+  const keys = Object.keys(tapes).sort();
+  while (keys.length > 30) delete tapes[keys.shift()];
+  try { localStorage.setItem(TAPES, JSON.stringify(tapes)); tapeProblem = false; } catch { tapeProblem = true; }
+}
+function record(attempt) {
+  const at = new Date().toTimeString().slice(0, 5);
+  (tapes[today()] ||= { note: '', attempts: [] }).attempts.push({ at, lines: [], ...attempt });
+  saveTapes();
+}
+
 // ---------- piano connection ----------
 const stateText = document.getElementById('pianostate');
 const connected = () => piano.state.inputs.length > 0;
 let was = null;
 piano.state.onchange = () => {
-  stateText.textContent = connected() ? `${piano.state.inputs[0].name || 'Piano'} connected` : 'No piano connected';
+  stateText.textContent = connected() ? 'Piano connected. Numbers are its white keys, from the far left.' : 'No piano connected';
+  document.body.classList.toggle('piano', connected());
   // Plugging in opens the screen that was waiting; unplugging stops practice
   if (was !== null && was !== connected()) { was = connected(); route(); }
   was = connected();
@@ -75,8 +105,8 @@ function practice(strand, level, root) {
   let run = null, stops = [], music = null, onlyBar = null;
   const step = () => (isLearned(saved, level) ? level.steps[level.steps.length - 1] : level.steps[stepOf(saved, level)]);
   const say = (text, cls = '', more = '') => { note.className = cls; note.replaceChildren(text, more ? h('small', {}, more) : ''); };
-  const listen = fn => { const off = piano.onInput(fn); stops.push(off); return off; };
-  const halt = () => { run?.stop(); run = null; stops.forEach(f => f()); stops = []; };
+  const listen = fn => { piano.setPlaying(true); const off = piano.onInput(fn); stops.push(off); return off; };
+  const halt = () => { run?.stop(); run = null; stops.forEach(f => f()); stops = []; piano.setPlaying(false); };
 
   const stepLine = h('p', { className: 'dim' });
   const stage = h('div'), note = h('div', { id: 'say' }), actions = h('div', { className: 'actions' });
@@ -87,13 +117,17 @@ function practice(strand, level, root) {
     stepLine, stage, note, actions, keys.box,
   );
 
+  const tape = (result, more = {}) => {
+    const s = step();
+    record({ part: strand.title, title: level.title, hands: s.hands && HAND[s.hands].toLowerCase(), bpm: s.bpm || undefined, result, ...more });
+  };
   const describe = () => {
     const s = step(), n = level.steps.length;
     const what = [s.hands && HAND[s.hands], s.bpm ? `${s.bpm} beats a minute` : level.spec ? 'No beat, take your time' : ''].filter(Boolean).join(', ');
     const where = isLearned(saved, level) ? 'Learned, playing to keep it fresh' : `Step ${stepOf(saved, level) + 1} of ${n}`;
     stepLine.textContent = what ? `${where}: ${what.toLowerCase()}` : where;
   };
-  const buttons = (...list) => actions.replaceChildren(...list.filter(Boolean).map(([label, fn, main]) => h('button', { onclick: () => { piano.wake(); fn(); }, className: main ? 'main' : '' }, label)));
+  const buttons = (...list) => actions.replaceChildren(...list.filter(Boolean).map(([label, fn, main], i) => num(label === 'Stop' ? '1+2' : label === 'Hear it again' ? '1+3' : i + 1, h('button', { onclick: () => { piano.wake(); fn(); }, className: main ? 'main' : '' }, label))));
 
   function finish(result, text, more) {
     halt();
@@ -110,6 +144,7 @@ function practice(strand, level, root) {
     }[outcome];
     say(`${text} ${tail}`, result.pass ? 'good' : 'bad', more);
     describe();
+    actions.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     ready(true, outcome === 'learned' && !before);
   }
 
@@ -137,9 +172,10 @@ function practice(strand, level, root) {
     for (let b = first; b <= last; b++) run.at(time(b * built.time) - 60, () => { view.bar(b); if (b === first) say('Play'); });
     listen(e => {
       if (e.type === 'on' && e.t > start - beatMs * 0.5) played.push({ midi: e.midi, t: e.t, v: e.v });
+      if (e.type === 'off') { const p = played.findLast(x => x.midi === e.midi && x.held == null); if (p) p.held = e.t - p.t; }
       if (e.type === 'pedal') pedal.push(e);
     });
-    buttons(['Stop', () => { halt(); view.bar(-1); say('Stopped.'); ready(true); }]);
+    buttons(['Stop', () => { tape(`Stopped after ${played.length} notes.`); halt(); view.bar(-1); say('Stopped.'); ready(true); }]);
     run.at(time(from + beats) + 250, () => {
       view.bar(-1);
       const r = scoreTimed(notes.map(n => ({ midi: n.midi, t: time(n.beat) })), played, beatMs);
@@ -150,6 +186,7 @@ function practice(strand, level, root) {
       music.worst = worst && built.bars > 1 ? Number(worst[0]) : null;
       const more = coach(r, notes, played, { pedal, time, beatMs, lastBeat: beats });
       const text = `${r.right} of ${r.total} notes right.`;
+      tape(`${text} ${r.pass ? 'Passed.' : 'Not passed.'} ${more}`, { ...timedDetail({ notes, result: r, beatMs, pedal, start: time(0) }), bar: onlyBar == null ? undefined : onlyBar + 1 });
       if (onlyBar != null) {
         halt();
         say(`Bar ${onlyBar + 1}: ${text}`, r.pass ? 'good' : 'bad', r.pass ? 'Play it once more, then go back to the whole thing.' : more);
@@ -193,10 +230,10 @@ function practice(strand, level, root) {
     const { built, view } = music, list = targets(built), tries = [];
     let i = 0, wrong = 0, since = performance.now(), got = new Set();
     view.clear(); keys.hint();
-    const show = () => { list[i].notes.forEach(n => view.mark(n.ev, 'now')); view.bar(list[i].bar); };
+    const show = () => { list[i].notes.forEach(n => view.mark(n.ev, 'now')); view.point(list[i].notes.map(n => n.ev)); };
     show();
-    say('Play the blue note. I’ll wait.');
-    buttons(['Stop', () => { halt(); view.bar(-1); say('Stopped.'); ready(true); }]);
+    say('Play the note under the arrow. I’ll wait.');
+    buttons(['Stop', () => { halt(); view.point(); say('Stopped.'); ready(true); }]);
     listen(e => {
       if (e.type !== 'on') return;
       const need = list[i].notes.map(n => n.midi);
@@ -208,13 +245,17 @@ function practice(strand, level, root) {
       }
       got.add(e.midi);
       if (!need.every(n => got.has(n))) return;
-      tries.push({ wrong, ms: e.t - since });
-      list[i].notes.forEach(n => view.mark(n.ev, wrong ? 'bad' : 'good'));
+      tries.push({ wrong, ms: e.t - since, name: need.map(fullName).join('+') });
+      list[i].notes.forEach(n => view.mark(n.ev, wrong ? 'bad' : 'past'));
       if (wrong) say('Yes.');
       keys.hint(); wrong = 0; since = e.t; got = new Set();
       if (++i < list.length) return show();
-      view.bar(-1);
+      view.point();
+      list.forEach((x, k) => x.notes.forEach(n => view.mark(n.ev, tries[k].wrong ? 'bad' : 'good')));
       const r = scoreWaiting(tries);
+      tape(`${r.right} of ${r.total} right first time, about ${r.pace.toFixed(1)} s a note, no click. ${r.pass ? 'Passed.' : 'Not passed.'}`, {
+        lines: [`each note, with seconds to find it: ${tries.map(x => `${x.name} ${(x.ms / 1000).toFixed(1)}${x.wrong ? ` (${x.wrong} wrong first)` : ''}`).join(', ')}`],
+      });
       finish(r, `${r.right} of ${r.total} right first time.`, `About ${r.pace.toFixed(1)} seconds a note.${r.accuracy >= 0.85 && !r.pass ? ' Aim for 3 seconds or less.' : ''}`);
     });
   }
@@ -225,6 +266,7 @@ function practice(strand, level, root) {
     const { type, pool, length, maxStep, chords } = level.ear, total = 8, tries = [];
     const prompt = h('div', { className: 'prompt' });
     stage.replaceChildren(prompt);
+    const answers = [];
     let want = [], heard = [], held = new Set(), wrong = 0, open = false, since = 0, setup, last = '';
     const listenAgain = () => {
       run?.stop(); run = piano.timeline(); open = false; heard = [];
@@ -237,6 +279,7 @@ function practice(strand, level, root) {
       if (tries.length === total) {
         const r = scoreWaiting(tries.map(x => ({ ...x, ms: 0 })));
         stage.replaceChildren();
+        tape(`${r.right} of ${r.total} right first time. ${r.pass ? 'Passed.' : 'Not passed.'}`, { lines: answers });
         return finish(r, `${r.right} of ${r.total} right first time.`);
       }
       do {
@@ -265,8 +308,9 @@ function practice(strand, level, root) {
       say(`${tries.length + 1} of ${total}`);
       if (type === 'echo' || type === 'quality') listenAgain(); else { open = true; since = performance.now(); }
     };
-    const answer = good => {
+    const answer = (good, got) => {
       open = false;
+      answers.push(`${type === 'echo' ? 'Echo' : setup} [${want.map(fullName).join(' ')}]: ${good ? 'right' : `played ${got.map(fullName).join(' ')}`}`);
       if (good) { tries.push({ wrong, ms: performance.now() - since }); say('Yes.', 'good'); run ||= piano.timeline(); run.at(performance.now() + 900, next); return; }
       wrong++;
       if (wrong >= 2) keys.hint(want);
@@ -277,18 +321,18 @@ function practice(strand, level, root) {
     listen(e => {
       if (e.type === 'off') return held.delete(e.midi);
       if (e.type !== 'on') return;
-      held.add(e.midi);
-      if (!open) return;
+      if (e.midi > 24) held.add(e.midi);
+      if (!open || e.midi <= 24) return;
       if (type === 'echo') {
         heard.push(e.midi);
         // Any octave is fine, as long as the shape is the same
         const shift = heard[0] - want[0];
-        if (shift % 12 || e.midi - want[heard.length - 1] !== shift) answer(false);
-        else if (heard.length === want.length) answer(true);
+        if (shift % 12 || e.midi - want[heard.length - 1] !== shift) answer(false, heard);
+        else if (heard.length === want.length) answer(true, heard);
       } else if (held.size === 3) {
         const got = [...held].sort((a, b) => a - b);
         const same = got.map(n => n % 12).sort().join() === want.map(n => n % 12).sort().join();
-        answer(same && (type === 'build' || got[0] % 12 === want[0] % 12));
+        answer(same && (type === 'build' || got[0] % 12 === want[0] % 12), got);
       }
     });
     buttons(type === 'echo' || type === 'quality' ? ['Hear it again', listenAgain] : null, ['Stop', () => { halt(); stage.replaceChildren(); say('Stopped.'); ready(true); }]);
@@ -302,17 +346,21 @@ function practice(strand, level, root) {
     const range = []; for (let n = 60; n <= 84; n++) if (allow.includes(n % 12)) range.push(n);
     keys.hint(range);
     run = piano.timeline();
-    let count = 0;
+    const mine = [];
     const bars = chords.length * rounds;
     for (let b = 0; b < bars; b++) chords[b % chords.length].split('+').map(midi).forEach((m, k) => {
       run.note(m, start + (b * 4 + (k ? 1 : 0)) * beatMs, (k ? 2.8 : 3.8) * beatMs, 42);
     });
-    listen(e => { if (e.type === 'on') count++; });
+    listen(e => { if (e.type === 'on') mine.push(e); });
+    const tapeIt = ended => tape(`${ended} ${mine.length} notes, nothing scored.`, {
+      lines: [`chords, one a bar: ${chords.join(', ')}`, `notes at beat: ${mine.map(e => `${fullName(e.midi)} ${(1 + (e.t - start) / beatMs).toFixed(1)} v${e.v}`).join(', ') || 'none'}`],
+    });
     say('Play over the chords with the marked keys. Nothing is scored.');
-    buttons(['Stop', () => { halt(); keys.hint(); say('Stopped.'); ready(true); }]);
+    buttons(['Stop', () => { tapeIt('Stopped early.'); halt(); keys.hint(); say('Stopped.'); ready(true); }]);
     run.at(start + bars * 4 * beatMs, () => {
       keys.hint();
-      const played = count >= 12;
+      const played = mine.length >= 12;
+      tapeIt('Played to the end.');
       finish({ pass: played, strong: false }, played ? 'That was yours.' : 'You left it nearly empty.', played ? 'Was there an idea you liked? Play it again now before you forget it.' : 'Try just two notes, over and over.');
     });
   }
@@ -345,7 +393,7 @@ function practice(strand, level, root) {
 function levelScreen(strand, level, { left, onNext, nextLabel, count }) {
   let stop = () => {};
   const root = h('div'), title = h('h1'), clock = h('span', { className: 'clock' });
-  const next = h('button', { onclick: onNext }, nextLabel);
+  const next = num(5, h('button', { onclick: onNext }, nextLabel));
   const show = l => { stop(); title.textContent = l.title; stop = practice(strand, l, root); };
   root.addEventListener('level', e => show(e.detail));
   let remaining = left;
@@ -400,9 +448,10 @@ function home() {
       blocks[s.id] ? h('span', { className: 'end ok' }, 'Done') : h('span', { className: 'end' }, `${s.minutes} min`)))),
     h('div', { className: 'actions' },
       !connected() ? button : finished
-        ? h('button', { className: 'main', onclick: () => { day.blocks = {}; day.spent = {}; save(); go('#session'); } }, 'Practise another round')
-        : h('button', { className: 'main', onclick: () => { piano.wake(); go('#session'); } }, begun ? 'Continue' : 'Start practice'),
-      h('button', { onclick: () => go('#levels') }, 'All levels')),
+        ? num(1, h('button', { className: 'main', onclick: () => { day.blocks = {}; day.spent = {}; save(); go('#session'); } }, 'Practise another round'))
+        : num(1, h('button', { className: 'main', onclick: () => { piano.wake(); go('#session'); } }, begun ? 'Continue' : 'Start practice')),
+      num(2, h('button', { onclick: () => go('#levels') }, 'All levels')),
+      Object.keys(tapes).length ? num(3, h('button', { onclick: () => go('#feedback') }, 'Get AI feedback')) : ''),
     connected() ? null : problem,
     h('h2', {}, 'Last seven days, in minutes'),
     h('div', { className: 'week' }, ...week.map(k => {
@@ -413,18 +462,40 @@ function home() {
   ].filter(Boolean));
 }
 
+let chosen = null;
 function levels() {
   leave(); leave = () => {};
   const box = h('textarea', { placeholder: 'Paste a backup here to restore it' });
   box.setAttribute('aria-label', 'Backup');
   const told = h('p', { className: 'dim' }, 'Progress is kept in this browser only. Use a backup to move it to another device.');
+  const all = strands.flatMap(s => s.levels);
+  let at = Math.max(0, all.findIndex(l => l.id === (chosen || current(saved, strands[0].levels).id)));
+  const choose = i => {
+    document.getElementById(`row-${all[at].id}`).classList.remove('chosen');
+    at = Math.max(0, Math.min(all.length - 1, i));
+    chosen = all[at].id;
+    const row = document.getElementById(`row-${chosen}`);
+    row.classList.add('chosen');
+    row.scrollIntoView({ block: 'center' });
+  };
+  const nextPart = () => {
+    const s = strands[(strands.findIndex(x => x.levels.includes(all[at])) + 1) % strands.length];
+    choose(all.indexOf(current(saved, s.levels)));
+  };
+  const bar = h('div', { className: 'actions sticky' },
+    num(1, h('button', { className: 'main', onclick: () => { piano.wake(); go(`#level/${all[at].id}`); } }, 'Open marked level')),
+    num(2, h('button', { onclick: () => choose(at + 1) }, 'Down')),
+    num(3, h('button', { onclick: () => choose(at - 1) }, 'Up')),
+    num(4, h('button', { onclick: nextPart }, 'Next part')),
+    num(5, h('button', { onclick: () => go('#home') }, 'Back')));
   app.replaceChildren(
     h('h1', {}, 'All levels'),
     h('p', { className: 'dim' }, 'Already know something? Open a later level and pass it. Everything before it is then marked as learned.'),
-    ...strands.flatMap(s => [h('h2', {}, s.title), h('ul', { className: 'rows' }, ...s.levels.map((l, i) => h('li', {},
+    bar,
+    ...strands.flatMap(s => [h('h2', {}, s.title), h('ul', { className: 'rows' }, ...s.levels.map((l, i) => h('li', { id: `row-${l.id}` },
       h('span', { className: isLearned(saved, l) ? 'ok' : 'dim' }, isLearned(saved, l) ? 'Learned' : l === current(saved, s.levels) ? 'Learning now' : `Level ${i + 1}`),
       h('span', {}, l.title, l.teaches ? h('div', { className: 'dim' }, `Teaches ${l.teaches}`) : null),
-      h('button', { onclick: () => { piano.wake(); go(`#level/${l.id}`); } }, 'Open'))))]),
+      h('button', { onclick: () => { piano.wake(); chosen = l.id; go(`#level/${l.id}`); } }, 'Open'))))]),
     h('h2', {}, 'Backup'), told, box,
     h('div', { className: 'actions' },
       h('button', { onclick: () => { box.value = JSON.stringify(saved); box.select(); navigator.clipboard?.writeText(box.value).then(() => { told.textContent = 'Backup copied.'; }, () => { told.textContent = 'Copy the text below.'; }); } }, 'Copy backup'),
@@ -438,6 +509,59 @@ function levels() {
       } }, 'Restore'),
       h('a', { href: 'test.html' }, 'Test the piano connection')),
   );
+  document.getElementById(`row-${all[at].id}`).classList.add('chosen');
+  if (chosen) choose(at);
+}
+
+function feedback(day) {
+  const days = Object.keys(tapes).sort().reverse();
+  if (!tapes[day]) day = days[0];
+  if (!day) {
+    return app.replaceChildren(h('h1', {}, 'AI feedback'), h('p', {}, 'Nothing recorded yet. Every exercise you play is recorded, so come back after some practice.'),
+      h('div', { className: 'actions' }, num(5, h('button', { onclick: () => go('#home') }, 'Back'))));
+  }
+  const nice = k => { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString('en', { weekday: 'long', day: 'numeric', month: 'long' }); };
+  const tapeOf = tapes[day], told = h('p', { className: 'dim' });
+  told.setAttribute('role', 'status');
+  const view = h('textarea', { readOnly: true, className: 'tall' }), mine = h('textarea', { value: tapeOf.note, placeholder: 'My left wrist felt tense in the scales. Bar 3 was hard to read.' });
+  view.setAttribute('aria-label', 'Report'); mine.id = 'mine';
+  const fill = () => {
+    view.value = buildReport(day, tapeOf, {
+      minutes: Math.max(1, Math.round(seconds(day) / 60)),
+      earlier: days.filter(k => k < day).slice(0, 5).map(k => [k, tapes[k]]),
+      learned: strands.flatMap(s => s.levels.filter(l => isLearned(saved, l)).map(l => l.title)),
+      levels: strands.map(s => [s.title, s.levels.map(l => l.title)]),
+    });
+  };
+  mine.oninput = () => { tapeOf.note = mine.value; saveTapes(); fill(); };
+  fill();
+  const copied = () => { told.textContent = 'Copied. Paste it into a chat with your AI agent.'; };
+  const pickDay = h('select', { id: 'day', onchange: () => go(`#feedback/${pickDay.value}`) }, ...days.map(k => h('option', { value: k, selected: k === day }, `${nice(k)}, ${tapes[k].attempts.length} attempts`)));
+  app.replaceChildren(
+    h('h1', {}, 'AI feedback'),
+    h('p', {}, 'Every exercise is recorded: the keys, timing, touch and pedal, but no sound. Give the report to any AI agent, such as Claude or ChatGPT. It includes the questions to answer.'),
+    h('label', { htmlFor: 'day' }, 'Practice day'), pickDay,
+    h('label', { htmlFor: 'mine' }, 'What the piano can’t tell it (optional)'), mine,
+    h('div', { className: 'actions' },
+      num(1, h('button', { className: 'main', onclick: async () => {
+        try { await navigator.clipboard.writeText(view.value); copied(); } catch {
+          view.select();
+          if (document.execCommand('copy')) copied(); else told.textContent = 'Copying didn’t work here. Select the report below and copy it.';
+        }
+      } }, 'Copy report')),
+      num(2, h('button', { onclick: () => {
+        const url = URL.createObjectURL(new Blob([view.value], { type: 'text/markdown' }));
+        h('a', { href: url, download: `piano-${day}.md` }).click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } }, 'Save as file')),
+      h('button', { onclick: () => {
+        if (!confirm(`Delete the recording from ${nice(day)}? Your progress stays.`)) return;
+        delete tapes[day]; saveTapes(); go('#feedback');
+      } }, 'Delete recording'),
+      num(5, h('button', { onclick: () => go('#home') }, 'Back'))),
+    told, h('h2', {}, 'The report'), view,
+    h('p', { className: 'dim' }, tapeProblem ? 'This browser is out of space, so new practice isn’t being recorded. Delete an old recording.' : 'Recordings stay in this browser until you share them. The last 30 practice days are kept.'),
+  );
 }
 
 const go = hash => { if (location.hash === hash) route(); else location.hash = hash; };
@@ -447,6 +571,7 @@ function route() {
   if (!connected() && (name === 'session' || name === 'level')) return needPiano();
   if (name === 'session') return session();
   if (name === 'levels') return levels();
+  if (name === 'feedback') return feedback(id);
   if (name === 'level') {
     const s = strands.find(x => x.levels.some(l => l.id === id));
     if (s) return levelScreen(s, s.levels.find(l => l.id === id), { onNext: () => go('#levels'), nextLabel: 'Back to all levels' });
