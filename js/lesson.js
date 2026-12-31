@@ -3,6 +3,7 @@ import { build, targets, midi, noteName } from './music.js';
 import { scoreTimed, soundingTimes } from './scoring.js';
 import * as piano from './piano.js';
 import { draw } from './staff.js';
+import { pedalSteps, pedalBeat } from './pedal.js';
 
 const NOTE = {
   q: '<ellipse cx="14" cy="42" rx="8" ry="6"/><path d="M22 42V8"/>',
@@ -12,12 +13,34 @@ const NOTE = {
 };
 const shape = dur => `<svg viewBox="0 0 38 52" class="note" aria-hidden="true">${NOTE[dur[0]]}${dur[1] ? '<circle cx="31" cy="41" r="2.5"/>' : ''}</svg>`;
 
+// A hand above the keyboard: five numbered fingers that move to the keys they belong on
+function handOver(h, keyboard) {
+  const dots = [1, 2, 3, 4, 5].map(f => h('i', { className: `f${f}` }, h('b', {}, f))), box = h('div', { className: 'handover', hidden: true }, ...dots);
+  box.setAttribute('aria-hidden', 'true');
+  const middle = n => { const { left, width } = keyboard.querySelector(`[data-midi="${n}"]`).style; return parseFloat(left) + parseFloat(width) / 2; };
+  return {
+    box,
+    hide() { box.hidden = true; dots.forEach(d => { d.className = d.className.split(' ')[0]; d.style.left = ''; }); },
+    // place: the key for each finger, thumb first. first: a finger that crosses, so it goes before the rest
+    move(place, first) {
+      box.hidden = false;
+      place.split(' ').map(midi).forEach((n, i) => {
+        dots[i].style.transitionDelay = first && i + 1 !== first ? '.45s' : '0s';
+        dots[i].classList.toggle('crossing', i + 1 === first);
+        dots[i].style.left = `${middle(n)}%`;
+      });
+    },
+    point: f => dots.forEach((d, i) => d.classList.toggle('on', i + 1 === Number(f))),
+  };
+}
+
 export function teach({ h, num, keyboard, onEnd, onCard, from }, lesson, root) {
   const keys = keyboard(36, 84);
   const count = h('p', { className: 'dim' }), ask = h('div', { className: 'prompt' }), stage = h('div');
   const note = h('div', { id: 'say' }), actions = h('div', { className: 'actions' });
   note.setAttribute('role', 'status');
-  root.replaceChildren(count, ask, stage, note, actions, keys.box);
+  const over = handOver(h, keys.box);
+  root.replaceChildren(count, ask, stage, note, actions, over.box, keys.box);
   let at = Math.min(from?.card || 0, lesson.cards.length - 1), slips = from?.slips || 0, run = null, off = null;
 
   const say = (text, cls = '') => { note.className = cls; note.textContent = text; };
@@ -41,8 +64,9 @@ export function teach({ h, num, keyboard, onEnd, onCard, from }, lesson, root) {
     run?.stop(); keys.dark();
     run = piano.timeline();
     const start = performance.now() + 250, sounds = text.split(' '), gap = text.includes('+') ? 1400 : 480;
-    sounds.forEach((s, i) => s.split('+').map(midi).forEach(m => {
-      run.note(m, start + i * gap, gap * 0.95);
+    // r is a silence, and ~ after a chord lets it ring on through the next one
+    sounds.forEach((s, i) => s !== 'r' && s.replace('~', '').split('+').map(midi).forEach(m => {
+      run.note(m, start + i * gap, gap * (s.endsWith('~') ? 1.95 : 0.95));
       run.at(start + i * gap, () => keys.light(m, true));
       run.at(start + i * gap + gap * 0.9, () => keys.light(m, false));
     }));
@@ -56,19 +80,26 @@ export function teach({ h, num, keyboard, onEnd, onCard, from }, lesson, root) {
     stage.append(box);
     return f => box.querySelectorAll('g').forEach(g => g.classList.toggle('on', g.dataset.finger === f));
   }
-  const score = (box, music, time) => draw(box, build({ time, ...music }), { fingers: 'none' });
+  const score = (box, music, time, numbers) => draw(box, build({ time, ...music }), { fingers: numbers ? 'all' : 'none' });
   function scoreBox() { const box = h('div', { id: 'score' }); stage.append(box); return box; }
 
   // ----- play these notes, one after another -----
   function play(card) {
     const point = card.hand && hand(card.hand), name = n => noteName(n, card.key || card.staff?.key);
-    const built = card.staff && build(card.staff), view = built && draw(scoreBox(), built, { fingers: 'none' });
+    const built = card.staff && build(card.staff), view = built && draw(scoreBox(), built, { fingers: card.numbers ? 'all' : 'none' });
     const list = built ? targets(built).map(t => ({ midi: t.notes[0].midi, ev: t.notes[0].ev })) : card.play.split(' ').map(n => ({ midi: midi(n) }));
     let i = 0, wrong = 0;
     const cue = () => {
       const { midi: m, ev } = list[i], f = card.fingers?.[i];
       keys.hint(card.show ? [m] : [], f ? { [m]: f } : {});
       if (f) point?.(f);
+      const place = card.places?.[i];
+      // One step along with a new place means a finger crosses. From one card to the next, the whole hand slides.
+      if (place) {
+        if (i || !card.from) over.move(place, i && Math.abs(m - list[i - 1].midi) <= 2 && card.fingers[i] !== card.fingers[i - 1] ? Number(f) : 0);
+        else { over.move(card.from); run = piano.timeline(); run.at(performance.now() + 900, () => over.move(place)); }
+      }
+      if (card.places) over.point(f);
       if (ev) { view.mark(ev, 'now'); view.point([ev]); }
     };
     cue();
@@ -184,7 +215,7 @@ export function teach({ h, num, keyboard, onEnd, onCard, from }, lesson, root) {
   // ----- pick an answer -----
   function choose(card) {
     if (card.shapes) { const box = h('div', { className: 'shapes' }); box.innerHTML = card.shapes.map(shape).join(''); stage.append(box); }
-    if (card.picture) score(scoreBox(), card.picture, 4);
+    if (card.picture) score(scoreBox(), card.picture, 4, card.numbers);
     const answer = i => {
       if (i === card.answer) return done();
       slips++;
@@ -197,12 +228,15 @@ export function teach({ h, num, keyboard, onEnd, onCard, from }, lesson, root) {
   }
 
   function show() {
-    quiet(); keys.hint(); piano.wake();
+    quiet(); keys.hint(); over.hide(); piano.wake();
     const card = lesson.cards[at];
     root.dataset.card = at;
     count.textContent = `${at + 1} of ${lesson.cards.length}`;
     ask.textContent = card.ask;
     stage.replaceChildren(); say('');
+    const tools = { h, keys, stage, say, listen, done, actions, skip, button, next, quiet, slip: () => { slips++; }, setRun: r => { run = r; } };
+    if (card.foot) return pedalSteps(card, tools);
+    if (card.change) return pedalBeat(card, tools);
     (card.tap ? tap : card.choose ? choose : card.together ? together : play)(card);
   }
   show();

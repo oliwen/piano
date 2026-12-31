@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { build, generate, midi, targets, echoes, whereIs, noteName } from '../js/music.js';
 import { strands, reading, technique, pieces, ear, chordNotes } from '../js/levels.js';
 import { lessons, lessonsFor } from '../js/lessons.js';
-import { scoreTimed, soundingTimes, mistakes, pedalling, dynamics, weakFinger, scoreWaiting, hardBar, nextMove, isWrongKey, strayKeys } from '../js/scoring.js';
+import { scoreTimed, soundingTimes, mistakes, pedalling, pedalChanges, dynamics, weakFinger, scoreWaiting, hardBar, nextMove, isWrongKey, strayKeys } from '../js/scoring.js';
 import { playedTempo, timedDetail, buildReport } from '../js/report.js';
 import { fresh, applyResult, current, dueReview, addDays, playing, canSlow, slower, startFix, fixTempo, fixResult, guide } from '../js/progress.js';
 
@@ -67,6 +67,16 @@ test('touch, pedal and weak finger', () => {
   const good = chords.flatMap(t => [{ down: false, t: t + 50 }, { down: true, t: t + 300 }]);
   assert.ok(pedalling(chords, good, 1000).pass);
   assert.ok(!pedalling(chords, [{ down: true, t: 100 }], 1000).pass, 'holding it down throughout fails');
+});
+test('each pedal change says what went wrong', () => {
+  const chords = [0, 4000, 8000], p = (...list) => list.map(([down, t]) => ({ down: down === 'down', t }));
+  const is = (list, want, why) => assert.deepEqual(pedalChanges(chords, p(...list), 1000), want, why);
+  is([['down', 1000], ['up', 4000], ['down', 5000], ['up', 8050], ['down', 9000]], ['good', 'good', 'good'], 'up on 1, down on 2');
+  is([['down', -500], ['up', 4000], ['down', 4300], ['up', 8000], ['down', 8300]], ['good', 'good', 'good'], 'down before the start');
+  is([['down', 1000]], ['good', 'held', 'held']);
+  is([['down', 1000], ['up', 3000], ['down', 5000], ['up', 9000], ['down', 9500]], ['good', 'early', 'late']);
+  is([['down', 1000], ['up', 4000]], ['good', 'open', 'unused']);
+  is([], ['open', 'unused', 'unused']);
 });
 test('waiting score', () => {
   assert.ok(scoreWaiting(Array(16).fill({ wrong: 0, ms: 1000 })).strong);
@@ -188,12 +198,20 @@ test('lessons are well formed and tied to real levels', () => {
     l.before.forEach(id => assert.ok(ids.includes(id), `${l.id}: ${id}`));
     l.cards.forEach((c, i) => {
       const at = `${l.id} card ${i + 1}`;
-      assert.equal([c.tap, c.choose, c.together, c.play || c.staff].filter(Boolean).length, 1, at);
+      assert.equal([c.foot, c.change, c.tap, c.choose, c.together, c.play || c.staff].filter(Boolean).length, 1, at);
       if (c.choose) assert.ok(c.choose[c.answer] && c.choose.length <= 3 && c.hint, at);
       if (c.staff || c.picture) fullBars(build(c.staff || c.picture), at);
+      if (c.change) { fullBars(build(c.change), at); assert.equal(c.names.split(' ').length, targets(build(c.change)).length, at); }
+      if (c.places) {
+        const notes = c.play.split(' ');
+        let place;
+        notes.forEach((n, j) => { place = c.places[j]?.split(' ') || place; assert.equal(place[c.fingers[j] - 1], n, `${at}: the drawn finger is on the key it plays`); });
+      }
+      if (c.numbers) assert.ok(build(c.staff || c.picture).events.every(e => e.rest || e.fingers), at);
+      if (c.foot) assert.ok(c.foot.split(' ').every(x => ['up', 'down', 'off'].includes(x) || midi(x)), at);
       if (c.tap) fullBars(build({ time: c.time, rh: c.tap.replace(/x/g, 'G4') }), at);
       if (c.fingers) assert.equal(c.fingers.length, (c.play || c.together).split(' ').length, at);
-      for (const n of [c.play, c.together, c.listen].filter(Boolean).join(' ').split(/[ +]/).filter(Boolean)) assert.ok(midi(n) >= 36 && midi(n) <= 84, at);
+      for (const n of [c.play, c.together, c.listen].filter(Boolean).join(' ').split(/[ +]/).map(n => n.replace('~', '')).filter(n => n && n !== 'r')) assert.ok(midi(n) >= 36 && midi(n) <= 84, at);
     });
   }
 });

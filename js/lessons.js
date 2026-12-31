@@ -1,7 +1,10 @@
 // Short theory lessons. Each card asks you to do something first; "then" explains what you just did.
 // "before" lists the levels that need the lesson, so it turns up right when it's useful.
 // Card types: play (notes in order), together (a chord), tap (a rhythm on any key), choose (pick an answer).
+//   foot (keys and pedal, one step at a time), change (pedal changes on the beat; guide: the line shows while you play)
 //   fingers: one for each key, shown with the marks
+//   places: the key under each finger, thumb first, from that note on, drawn as a hand that moves      from: where the hand starts
+//   numbers: show the finger numbers written in the music
 //   show: mark the key from the start      any: every octave counts      staff: read the notes from a score
 //   x in a rhythm is a tap, r is a rest    loose: only when you tap counts, not how long you hold
 export const lessons = [
@@ -53,6 +56,30 @@ export const lessons = [
     { ask: 'Is this a step or a skip?', picture: { rh: 'h E4 G4' }, choose: ['Step', 'Skip'], answer: 1, hint: 'Both notes sit on lines, with a space between them.' },
     { ask: 'Now mix them.', staff: { rh: 'q C4 E4 F4 G4 | E4 D4 h C4' }, hint: 'Line to line is a skip. Line to space is a step.' },
   ] },
+  { id: 'l-position', title: 'Move your hand to a new place', before: ['p-light', 'r-g', 'r-high', 'r-low', 'r-f'], cards: [
+    { ask: 'So far, your right thumb has lived on middle C. Play up from there, one finger for each key.', play: 'C4 D4 E4 F4 G4', fingers: '12345', places: { 0: 'C4 D4 E4 F4 G4' }, show: true, then: 'The five keys under your fingers are called a hand position.' },
+    { ask: 'Slide your whole hand to the right until your thumb is on G. Same fingers, new keys.', play: 'G4 A4 B4 C5 D5', fingers: '12345', from: 'C4 D4 E4 F4 G4', places: { 0: 'G4 A4 B4 C5 D5' }, show: true },
+    { ask: 'Your thumb is on G. Which note is under finger 3?', choose: ['E', 'B', 'D'], answer: 1, hint: 'Count up from the thumb: G, A, B.', then: 'Finger 3 was on E before, and now it’s on B. So a number tells you the finger, never the note.' },
+    { ask: 'The left hand moves in the same way. Slide it down until your little finger is on the marked A.', play: 'A2 B2 C3 D3 E3', fingers: '54321', from: 'G3 F3 E3 D3 C3', places: { 0: 'E3 D3 C3 B2 A2' }, show: true },
+    { ask: 'In music, the number by the first note tells you where your hand goes. This one starts with your thumb on D.', staff: { rh: 'q D4/1 E4/2 F4/3 G4/4' }, numbers: true, hint: 'D is one key to the right of middle C.' },
+    { ask: 'Look at the first note and its number. Where does your thumb go?', picture: { rh: 'q E4/2 D4/1 E4/2 F4/3 | G4/4 F4/3 h E4/2' }, numbers: true, choose: ['C', 'D', 'E'], answer: 1, hint: 'The first note is E, played with finger 2. The thumb is one key to the left.' },
+    { ask: 'Set your whole hand first, then play it.', staff: { rh: 'q E4/2 D4/1 E4/2 F4/3 | G4/4 F4/3 h E4/2' }, numbers: true, hint: 'Finger 2 on E and your thumb on D. The other fingers fall on the next keys.', then: 'Do this before every piece: find the first number, then place the whole hand, not just one finger.' },
+  ] },
+  { id: 'l-cross', title: 'Thumb under, finger over', before: ['t-scale-r', 't-scale-l'], cards: [
+    { ask: 'A scale has eight notes, but you have five fingers. Play C, D, E, then tuck your right thumb under and play F with it.', play: 'C4 D4 E4 F4', fingers: '1231', places: { 0: 'C4 D4 E4 F4 G4', 3: 'F4 G4 A4 B4 C5' }, show: true, then: 'The thumb passed under, and now your hand has five new keys.' },
+    { ask: 'Do it again and keep going, all the way to C.', play: 'C4 D4 E4 F4 G4 A4 B4 C5', fingers: '12312345', places: { 0: 'C4 D4 E4 F4 G4', 3: 'F4 G4 A4 B4 C5' }, show: true },
+    { ask: 'Coming down, it’s the other way round. After your thumb on F, cross finger 3 over it to E.', play: 'G4 F4 E4 D4 C4', fingers: '21321', places: { 0: 'F4 G4 A4 B4 C5', 2: 'C4 D4 E4 F4 G4' }, show: true, then: 'In the right hand, the thumb goes under on the way up, and finger 3 goes over on the way down.' },
+    { ask: 'The left hand is a mirror. Going up, play as far as your thumb on G, then cross finger 3 over to A.', play: 'C3 D3 E3 F3 G3 A3 B3 C4', fingers: '54321321', places: { 0: 'G3 F3 E3 D3 C3', 5: 'C4 B3 A3 G3 F3' }, show: true },
+    { ask: 'Your right hand has just played E with finger 3, and the tune climbs on to high C. Which finger takes F?', choose: ['Finger 4', 'The thumb'], answer: 1, hint: 'With finger 4 on F, you run out of fingers at G.' },
+    { ask: 'No marks now. Play the scale from middle C with your right hand, and pass the thumb under after E.', play: 'C4 D4 E4 F4 G4 A4 B4 C5', hint: 'One white key at a time. Fingers 1 2 3, then 1 2 3 4 5.', then: 'The app hears the notes but can’t see your fingers. Did your thumb go under after E? If not, try it once more slowly.' },
+  ] },
+  { id: 'l-reach', title: 'Open your hand, then close it', before: ['p-twinkle', 'p-grace'], cards: [
+    { ask: 'Some tunes reach just outside five keys. Play C with your right thumb, then open your hand and play A with finger 5.', play: 'C4 A4', fingers: '15', places: { 0: 'C4 D4 E4 F4 G4', 1: 'C4 E4 F4 G4 A4' }, show: true, then: 'Your hand opened by one key. Keep it loose. If it feels tight, let the thumb leave its key.' },
+    { ask: 'Now with G on the way. Finger 4 takes it, so finger 5 is ready for A.', play: 'C4 G4 A4 G4', fingers: '1454', places: { 0: 'C4 D4 E4 F4 G4', 1: 'C4 E4 F4 G4 A4' }, show: true },
+    { ask: 'Afterwards, close your hand again. Lift finger 4 from G, put it on F, and walk down.', play: 'G4 F4 E4 D4 C4', fingers: '44321', places: { 0: 'C4 E4 F4 G4 A4', 1: 'C4 D4 E4 F4 G4' }, show: true, then: 'The same finger on two different keys means: lift and move. Do it between phrases, where a singer would breathe.' },
+    { ask: 'With your thumb on C, G is normally for finger 5. Why does it say 4 here?', picture: { rh: 'q C4/1 C4/1 G4/4 G4/4 | A4/5 A4/5 h G4/4' }, numbers: true, choose: ['To play G softer', 'To save finger 5 for A'], answer: 1, hint: 'Look at the note after the two Gs.', then: 'A number you didn’t expect is a sign: your hand is about to open or move.' },
+    { ask: 'Play it, and follow the numbers.', staff: { rh: 'q C4/1 C4/1 G4/4 G4/4 | A4/5 A4/5 h G4/4' }, numbers: true, hint: 'After C, go up to G. A is one step above it.', then: 'You’ll meet this one again soon, in a tune you know.' },
+  ] },
   { id: 'l-eighths', title: 'Two notes in one beat', before: ['t-broken', 'r-eighths', 'p-ode'], cards: [
     { ask: 'Split a beat in half and count “1 and 2 and”. Tap on every word.', tap: 'e x x x x x x x x', bpm: 56, then: 'Each of those lasts half a beat. They’re called eighth notes, and they’re often joined with a beam.' },
     { ask: 'Mix long and short. The click stays the same.', tap: 'q x x e x x q x', bpm: 56, notation: true },
@@ -83,6 +110,13 @@ export const lessons = [
     { ask: 'You just played B, D and G. Which chord is that?', choose: ['F major', 'G major', 'C major'], answer: 1, hint: 'Put them a skip apart, as when you built chords: G, B, D.', then: 'It’s G major with B at the bottom. Same three notes in a new order: that’s called an inversion.' },
     { ask: 'Now F major. Leave your thumb on C, and find F and A above it.', together: 'C4 F4 A4', fingers: '135', show: true, then: 'F major with C at the bottom. Your thumb didn’t move at all.' },
     { ask: 'No marks this time. Play G major with B at the bottom.', together: 'B3 D4 G4', hint: 'B, D and G, with your little finger on G.', then: 'C, F and G, and your hand stays almost still. That’s how players go smoothly from chord to chord.' },
+  ] },
+  { id: 'l-pedal', title: 'Change the pedal cleanly', before: ['t-pedal', 'p-ballad'], cards: [
+    { ask: 'Use the right pedal, or the only one, with your right foot. Keep your heel on the floor and follow the steps.', foot: 'down C3 off up', then: 'The pedal keeps notes ringing after you let go. Lift it, and they stop.' },
+    { ask: 'Take your foot off the pedal and listen. The same two chords come twice. Which time is clean?', listen: 'F4+A4+C5~ G4+B4+D5 r F4+A4+C5 G4+B4+D5', choose: ['The first time', 'The second time'], answer: 1, hint: 'In the other one, the old chord is still ringing under the new one.', then: 'The first time, the old chord rang on into the new one. That’s what happens if the pedal stays down.' },
+    { ask: 'Now join two notes with no gap and no blur. Play the new note first, then lift and press again.', foot: 'C3 down off F3 up down off', then: 'Your foot moves just after your hand. The new note is already sounding, so nobody hears the change.' },
+    { ask: 'Now with a beat. Play and lift on 1, press on 2. Hold each key until the pedal is down.', change: { lh: 'w C3/5 | F3/2 | G3/1 | C3/5' }, names: 'C F G C', bpm: 60, guide: true },
+    { ask: 'The same with chords. The line stays hidden until you’ve played, so let your ears tell you if it’s clean.', change: { rh: 'w C4+E4+G4/135 | C4+F4+A4/135 | B3+D4+G4/125 | C4+E4+G4/135' }, names: 'C F G C', bpm: 56, then: 'That’s how pianists join chords smoothly. Ballads and film music use it all the time.' },
   ] },
   { id: 'l-symbols', title: 'Read chord names', before: ['p-close', 'p-chords'], cards: [
     { ask: 'Song sheets often write the chord’s name above the music. A letter alone means major. Play C.', together: 'C4 E4 G4', hint: 'C major: C, E and G.' },

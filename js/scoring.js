@@ -127,15 +127,22 @@ export function dynamics(notes, hits, lastBeat) {
   return { ratio, pass: ratio >= 1.35 };
 }
 
-// Legato pedal: up as each new chord sounds, then down again before the next one
-export function pedalling(chordTimes, pedal, beatMs) {
-  let good = 0;
-  chordTimes.forEach((t, i) => {
+// What the foot did at each chord: good, early or late (when it lifted), held (never lifted),
+// open (not pressed again) or unused (it wasn't down before the change)
+export function pedalChanges(chordTimes, pedal, beatMs) {
+  const downAt = t => !!pedal.findLast(p => p.t <= t)?.down;
+  return chordTimes.map((t, i) => {
     const next = chordTimes[i + 1] ?? t + beatMs * 4;
     const up = i === 0 || pedal.some(p => !p.down && p.t > t - 200 && p.t < t + 350);
-    const down = pedal.some(p => p.down && p.t > t - 50 && p.t < next - 200);
-    if (up && down) good++;
+    const down = pedal.some(p => p.down && p.t > t - 50 && p.t < next - 200) || (i === 0 && downAt(t));
+    if (up) return down ? 'good' : 'open';
+    if (downAt(t)) return pedal.some(p => !p.down && p.t >= t + 350 && p.t < next - 200) ? 'late' : 'held';
+    return pedal.some(p => !p.down && p.t > chordTimes[i - 1] + 350 && p.t <= t - 200) ? 'early' : 'unused';
   });
+}
+// Legato pedal: up as each new chord sounds, then down again before the next one
+export function pedalling(chordTimes, pedal, beatMs) {
+  const good = pedalChanges(chordTimes, pedal, beatMs).filter(x => x === 'good').length;
   return { good, total: chordTimes.length, pass: good >= chordTimes.length * 0.75 };
 }
 

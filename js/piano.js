@@ -1,7 +1,7 @@
 // Input from the piano and sound out, with a built-in synth if the piano can’t play notes sent to it
 const listeners = new Set();
 let access, ctx, live = [];
-export const state = { inputs: [], outputs: [], onchange: () => {} };
+export const state = { inputs: [], outputs: [], pedal: false, onchange: () => {} };
 export const onInput = fn => { listeners.add(fn); return () => listeners.delete(fn); };
 // Between exercises the six lowest white keys steer the app. While you play, all 88 keys are
 // notes, and only pairs with the very lowest key work: 1+2 stops, 1+3 replays in ear exercises.
@@ -38,11 +38,16 @@ function message(e) {
   const type = s & 0xF0;
   if (type === 0x90 && b > 0) emit({ type: 'on', midi: a, v: b, t });
   else if (type === 0x80 || type === 0x90) emit({ type: 'off', midi: a, t });
-  else if (type === 0xB0 && a === 64) emit({ type: 'pedal', down: b >= 64, t });
+  else if (type === 0xB0 && a === 64) {
+    // Some pedals send every small movement, and only a real change counts
+    if (state.pedal === b >= 64) return;
+    state.pedal = b >= 64;
+    emit({ type: 'pedal', down: state.pedal, t });
+  }
 }
 
 function refresh() {
-  low.clear();
+  low.clear(); state.pedal = false;
   state.inputs = []; state.outputs = [];
   access.inputs.forEach(p => { if (p.state !== 'disconnected') { p.onmidimessage = message; state.inputs.push(p); } });
   access.outputs.forEach(p => { if (p.state !== 'disconnected') state.outputs.push(p); });
