@@ -50,12 +50,16 @@ export function teach({ h, num, keyboard, onEnd, onCard, from }, lesson, root) {
   const skip = key => button(key, 'Skip lesson', () => { quiet(); onEnd(false, slips); });
   const next = () => { if (++at < lesson.cards.length) { onCard?.(at, slips); show(); } else { quiet(); onEnd(true, slips); } };
 
-  // Straight on after a quick task; wait for you when there is something to read
+  // Straight on after a quick task; wait when there is something to read, or something worth playing again
   function done(text = 'Yes.') {
-    const { then } = lesson.cards[at];
+    const card = lesson.cards[at], { then } = card, music = card.play || card.staff?.rh || card.staff?.lh || '';
+    const long = card.tap || card.change || card.foot || music.split(' ').length > 2;
     quiet(); keys.hint();
     say(then || text, 'good');
-    if (then || at === lesson.cards.length - 1) return actions.replaceChildren(button(1, at === lesson.cards.length - 1 ? 'Finish' : 'Next', next, true));
+    if (then || long || at === lesson.cards.length - 1) {
+      return actions.replaceChildren(button(1, at === lesson.cards.length - 1 ? 'Finish' : 'Next', next, true),
+        card.choose && !card.listen ? '' : button(2, card.choose ? 'Listen again' : 'Play again', show));
+    }
     actions.replaceChildren();
     run = piano.timeline();
     run.at(performance.now() + 1100, next);

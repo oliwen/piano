@@ -126,7 +126,10 @@ function practice(strand, level, root, onWork) {
   let part = null, fix = null, fixed = false;       // the first and last bar being repaired, and how the repair is going
   let move = null, tried = false, heard = false; // what the last attempt calls for, and what you have done so far
   let paused = null; // the answers so far, in an exercise without a beat that was stopped halfway
-  const step = () => playing(saved, level);
+  // The step you just passed, with its music, so it can be played again. That never changes your progress.
+  let last = null, repeating = false;
+  const progress = () => (repeating ? last.progress : saved);
+  const step = () => playing(progress(), level);
   const name = n => noteName(n, music?.built.key);
   const tempo = () => (fix ? fixTempo(fix) : step().bpm);
   const say = (text, cls = '', more = '') => { note.className = cls; note.replaceChildren(text, more ? h('small', {}, more) : ''); };
@@ -148,6 +151,7 @@ function practice(strand, level, root, onWork) {
   // Keeps your place in this level, so it can go on from here after a break
   const remember = () => {
     onWork?.();
+    if (repeating) return;
     saved.spots[level.id] = { step: stepOf(saved, level), source: level.spec && music.source, hard: music?.hard, move, fix, fixed, paused };
     save();
   };
@@ -159,8 +163,8 @@ function practice(strand, level, root, onWork) {
     const s = step(), n = level.steps.length;
     if (part) { stepLine.textContent = `Fixing bars ${partName()}: ${tempo()} beats a minute${fix.down ? `, on the way to ${fix.bpm}` : ''}`; return; }
     const what = [s.hands && HAND[s.hands], s.bpm ? `${s.bpm} beats a minute${s.bpm < s.full ? `, slowed down from ${s.full}` : ''}` : level.spec ? 'No beat, take your time' : ''].filter(Boolean).join(', ');
-    const where = isLearned(saved, level) ? 'Learned, playing to keep it fresh' : `Step ${stepOf(saved, level) + 1} of ${n}`;
-    const help = level.spec && s.bpm ? { bar: '. No arrow now, only the bar is shaded', none: '. Nothing marks the place, so keep your eyes one note ahead' }[guide(saved, level)] || '' : '';
+    const where = repeating ? `Step ${last.number} of ${n} once more, just for practice` : isLearned(saved, level) ? 'Learned, playing to keep it fresh' : `Step ${stepOf(saved, level) + 1} of ${n}`;
+    const help = level.spec && s.bpm ? { bar: '. No arrow now, only the bar is shaded', none: '. Nothing marks the place, so keep your eyes one note ahead' }[guide(progress(), level)] || '' : '';
     stepLine.textContent = (what ? `${where}: ${what.toLowerCase()}` : where) + help;
   };
   const buttons = (...list) => actions.replaceChildren(...list.filter(Boolean).map(([label, fn, main], i) => {
@@ -171,10 +175,18 @@ function practice(strand, level, root, onWork) {
 
   function finish(result, text, more, next = result.pass ? 'on' : 'again') {
     halt();
+    if (repeating) {
+      paused = null; repeating = false;
+      say(`${text} ${result.pass ? 'Good.' : `Step ${last.number} still counts as passed.`}`, result.pass ? 'good' : 'bad', more);
+      describe();
+      return ready(true);
+    }
     const before = isLearned(saved, level), was = stepOf(saved, level) + 1;
+    const passed = { steps: { ...saved.steps }, slow: { ...saved.slow }, learned: { ...saved.learned } };
     const outcome = applyResult(saved, strand.levels, level, result, today());
     save();
     climbed = outcome === 'up';
+    last = climbed || outcome === 'learned' ? { progress: passed, number: was, music, learned: outcome === 'learned' } : null;
     paused = null;
     // When the app has already made it easier, hear it that way before you play
     const eased = ['slower', 'down', 'review-slower'].includes(outcome);
@@ -196,7 +208,7 @@ function practice(strand, level, root, onWork) {
     say(`${text} ${tail}`, result.pass ? 'good' : 'bad', more);
     describe();
     actions.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-    ready(true, outcome === 'learned' && !before);
+    ready(true);
   }
 
   // ----- playing in time -----
@@ -224,7 +236,7 @@ function practice(strand, level, root, onWork) {
     remember();
     const { built, view } = music, bpm = tempo(), beatMs = 60000 / bpm;
     view.clear(); keys.hint();
-    const [first, last] = part || [0, built.bars - 1], help = guide(saved, level, !!fix);
+    const [first, last] = part || [0, built.bars - 1], help = guide(progress(), level, !!fix);
     const notes = built.notes.filter(n => n.bar >= first && n.bar <= last);
     const from = first * built.time, beats = (last - first + 1) * built.time;
     const start = performance.now() + 400 + built.time * beatMs;
@@ -517,17 +529,28 @@ function practice(strand, level, root, onWork) {
     }
     keys.hint(Object.keys(fingers).map(Number), fingers);
   }
-  function ready(again = false, learned = false) {
+  function repeat() {
+    repeating = true; paused = null;
+    if (music !== last.music) { music = last.music; showScore(level.spec ? 'first' : 'all'); }
+    describe(); say('');
+    (level.ear ? earRound : level.improv ? improvise : step().bpm ? timed : waiting)();
+  }
+  function ready(again = false) {
+    // Stopped halfway through playing a step again
+    if (repeating && !paused) { repeating = false; describe(); }
     // A new step can use the other hand, so the music on screen may no longer be the music to play
     const moved = level.score && music.hands !== step().hands;
     const hear = () => { if (moved) newMusic(); demo(); };
     if (!moved) position(); else { startLine.textContent = ''; keys.hint(); }
     const go = level.ear ? earRound : level.improv ? improvise : () => (step().bpm ? timed() : waiting());
-    const fresh = () => { climbed = false; newMusic(); say(''); go(); };
+    const onward = () => { climbed = repeating = false; last = null; };
+    const fresh = () => { onward(); newMusic(); describe(); say(''); go(); };
     if (part) return buttons(fixed ? ['Put it back', () => { leaveFixing(); timed(); }, true] : [`Play bars ${partName()}`, timed, true], ['Listen', demo], ['Whole thing', () => { leaveFixing(); ready(true); }]);
+    if (paused && repeating) return buttons(['Carry on', go, true], ['Start again', repeat], ['Leave it', () => { paused = null; say(''); ready(true); }]);
     if (paused) return buttons(['Carry on', go, true], ['Start again', () => { paused = null; go(); }], level.spec && ['New music', fresh]);
     const orStep = text => (climbed ? `Go to step ${stepOf(saved, level) + 1}` : text);
-    if (learned) return buttons(['Next level', () => mount(current(saved, strand.levels)), true], ['Play this again', fresh]);
+    if (last?.learned) return buttons(['Next level', () => mount(current(saved, strand.levels)), true], ['Play this again', repeat], level.spec && ['New music', fresh]);
+    const once = last && [`Play step ${last.number} again`, repeat];
     // The music stays as it is, so you can try the same thing at another speed
     const change = fn => () => { fn(saved, level); save(); describe(); say(''); ready(again); };
     const speed = [canSlow(saved, level) && ['Slower', change(slower)], step().bpm < step().full && ['Faster', change(faster)]];
@@ -538,12 +561,12 @@ function practice(strand, level, root, onWork) {
     if (again && move === 'listen' && !level.ear && !level.improv) return buttons(['Hear it first', () => { move = 'again'; hear(); }, true], !moved && replay);
     if (level.spec) {
       if (!again) return buttons(['Start', go, true], ...speed);
-      return move === 'on' ? buttons([orStep('New music'), fresh, true], replay, ['Listen', hear], ...speed) : buttons([...replay, true], ['Listen', hear], spot && ['New music', fresh], ...speed);
+      return move === 'on' ? buttons([orStep('New music'), fresh, true], once || replay, ['Listen', hear], ...speed) : buttons([...replay, true], ['Listen', hear], spot && ['New music', fresh], ...speed);
     }
-    if (!level.score) return buttons([again ? orStep('Go again') : 'Start', () => { climbed = false; go(); }, true]);
-    const start = ['Start', () => { climbed = false; timed(); }];
+    if (!level.score) return buttons([again ? orStep('Go again') : 'Start', () => { onward(); go(); }, true], once);
+    const start = ['Start', () => { onward(); timed(); }];
     if (strand.id === 'pieces' && !tried && !heard && !isLearned(saved, level) && saved.steps[level.id] == null && !saved.fails[level.id]) return buttons(['Listen first', hear, true], start, ...speed);
-    buttons([again ? orStep('Play again') : 'Start', () => { climbed = false; if (again) newMusic(); timed(); }, true], ['Listen', hear], ...speed);
+    buttons([again ? orStep('Play again') : 'Start', () => { onward(); if (again) newMusic(); timed(); }, true], once, ['Listen', hear], ...speed);
   }
   const mount = next => { stop(); root.dispatchEvent(new CustomEvent('level', { detail: next })); };
   const stop = () => { halt(); keys.off(); };
