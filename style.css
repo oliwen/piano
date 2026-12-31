@@ -109,3 +109,17 @@ textarea { width:100%; height:90px; font:13px/1.4 ui-monospace,monospace; backgr
 .handover .f1 { top:28px; z-index:0; } .handover .f2 { top:9px; } .handover .f3 { top:3px; } .handover .f4 { top:9px; } .handover .f5 { top:19px; }
 .handover .crossing { z-index:2; } .handover .f1.crossing { z-index:0; }
 @media (prefers-reduced-motion:reduce) { .handover i { transition:none; } }
+.chapter { margin:18px 0; } .chapter h2 { margin:0 0 8px; } .chapter p { margin:8px 0 0; }
+.road { display:flex; gap:6px; align-items:center; max-width:560px; } .road i { flex:1; height:12px; border-radius:6px; border:1px solid var(--dim); background:var(--card); }
+.road .has { background:var(--on); border-color:var(--on); } .road b { font-size:24px; line-height:1; color:var(--on); }
+.rows .concert { background:var(--card); box-shadow:inset 4px 0 0 var(--on); padding-left:14px; font-weight:600; } .rows .concert .dim { font-weight:400; }
+.nextup { font-size:30px; font-weight:650; line-height:1.25; margin:2px 0 6px; }
+.glance { display:flex; flex-wrap:wrap; gap:6px 18px; max-width:none; color:var(--dim); } .glance .ok { color:var(--on); font-weight:600; }
+.timebar { height:10px; border-radius:5px; background:var(--line); margin:6px 0 14px; overflow:hidden; } .timebar i { display:block; height:100%; background:var(--on); transition:width 1s linear; }
+.tip { font-size:19px; margin:8px 0 4px; } details { margin:0 0 10px; color:var(--dim); } summary { cursor:pointer; min-height:32px; padding:4px 0; }
+.road.cards { margin:4px 0 10px; } .road .here { border-width:2px; border-color:var(--on); background:var(--shade); } .road span { margin-left:6px; white-space:nowrap; }
+.tips a { color:var(--on); }
+.cheer { position:fixed; inset:0; overflow:hidden; pointer-events:none; z-index:5; } .cheer span { position:absolute; bottom:-60px; font-size:38px; color:var(--on); animation:rise 2.8s ease-out both; }
+.cheer span:nth-child(3n) { color:#d08a00; font-size:52px; } .cheer span:nth-child(3n+1) { color:var(--bad); }
+@keyframes rise { to { transform:translateY(-105vh) rotate(24deg); opacity:0; } }
+@media (prefers-reduced-motion:reduce) { .cheer { display:none; } }

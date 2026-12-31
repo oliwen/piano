@@ -1,6 +1,8 @@
 import { build, generate, targets, echoes, midi, noteName, whereIs } from './music.js';
 import { strands, chordNotes, chordLabel } from './levels.js';
 import { lessons, lessonsFor } from './lessons.js';
+import { chapters, contents, chapterNow, concertReady, openLevels, nextIn, partsToday, strandOf, path } from './path.js';
+import { concert } from './concert.js';
 import { teach } from './lesson.js';
 import { scoreTimed, soundingTimes, mistakes, scoreWaiting, weakFinger, dynamics, pedalling, hardBar, nextMove, isWrongKey, strayKeys } from './scoring.js';
 import { fresh, applyResult, current, stepOf, playing, canSlow, slower, faster, isLearned, dueReview, dayKey, addDays, startFix, fixTempo, fixResult, guide } from './progress.js';
@@ -117,6 +119,22 @@ function keyboard(low, high) {
     dark: () => Object.values(els).forEach(el => el.classList.remove('demo')) };
 }
 
+// ---------- a small celebration ----------
+// A step gets a few notes, a level more, and a concert the most
+function cheer(big, step) {
+  const box = h('div', { className: 'cheer' }, ...Array.from({ length: big ? 28 : step ? 5 : 12 }, (_, i) => {
+    const el = h('span', {}, '♪♫♩♬'[i % 4]);
+    el.style.left = `${4 + Math.random() * 92}%`; el.style.animationDelay = `${Math.random() * (big ? 1.2 : 0.4)}s`;
+    return el;
+  }));
+  box.setAttribute('aria-hidden', 'true');
+  document.body.append(box);
+  setTimeout(() => box.remove(), 4200);
+  if (step) return;
+  const t = performance.now() + 150, run = piano.timeline();
+  [72, 76, 79, 84].forEach((m, i) => run.note(m, t + i * 90, 700, 46));
+}
+
 // ---------- one level ----------
 const HAND = { r: 'Right hand', l: 'Left hand', both: 'Hands together' };
 function practice(strand, level, root, onWork) {
@@ -138,14 +156,17 @@ function practice(strand, level, root, onWork) {
 
   const stepLine = h('p', { className: 'dim' });
   const startLine = h('p', { className: 'dim' });
-  const stage = h('div'), note = h('div', { id: 'say' }), actions = h('div', { className: 'actions' });
+  const stage = h('div'), note = h('div', { id: 'say' }), actions = h('div', { className: 'actions' }), tipBox = h('div');
+  // One tip at a time: each step brings the next one, and the rest are a tap away
+  const showTip = () => {
+    const i = Math.min(stepOf(progress(), level), level.tips.length - 1), rest = level.tips.filter((_, k) => k !== i);
+    tipBox.replaceChildren(h('p', { className: 'tip' }, level.tips[i]), rest.length ? h('details', {}, h('summary', {}, 'More tips'), h('ul', { className: 'tips' }, ...rest.map(t => h('li', {}, t)))) : '');
+  };
   note.setAttribute('role', 'status');
   const deep = level.spec?.left && midi(level.spec.left.split(' ')[0]) < 48;
   const keys = keyboard(deep || level.improv || strand.id === 'technique' || strand.id === 'pieces' ? 36 : 48, 84);
   root.replaceChildren(
-    level.leads ? h('p', { className: 'dim' }, `Teaches ${level.teaches}. A step towards ${level.leads}.`) : '',
-    h('ul', { className: 'tips' }, ...level.tips.map(t => h('li', {}, t))),
-    stepLine, stage, note, actions, startLine, keys.box,
+    tipBox, stepLine, stage, note, actions, startLine, keys.box,
   );
 
   // Keeps your place in this level, so it can go on from here after a break
@@ -160,6 +181,7 @@ function practice(strand, level, root, onWork) {
     record({ part: strand.title, title: level.title, hands: s.hands && HAND[s.hands].toLowerCase(), bpm: tempo() || undefined, result, ...more });
   };
   const describe = () => {
+    showTip();
     const s = step(), n = level.steps.length;
     if (part) { stepLine.textContent = `Fixing bars ${partName()}: ${tempo()} beats a minute${fix.down ? `, on the way to ${fix.bpm}` : ''}`; return; }
     const what = [s.hands && HAND[s.hands], s.bpm ? `${s.bpm} beats a minute${s.bpm < s.full ? `, slowed down from ${s.full}` : ''}` : level.spec ? 'No beat, take your time' : ''].filter(Boolean).join(', ');
@@ -186,6 +208,11 @@ function practice(strand, level, root, onWork) {
     const outcome = applyResult(saved, strand.levels, level, result, today());
     save();
     climbed = outcome === 'up';
+    if (outcome === 'learned') {
+      const news = path.filter(l => isLearned(saved, l) && !passed.learned[l.id]).map(l => l.id), day = dayOf(today());
+      day.learned = [...new Set([...(day.learned || []), ...news])];
+      cheer();
+    } else if (climbed) cheer(false, true);
     last = climbed || outcome === 'learned' ? { progress: passed, number: was, music, learned: outcome === 'learned' } : null;
     paused = null;
     // When the app has already made it easier, hear it that way before you play
@@ -195,7 +222,7 @@ function practice(strand, level, root, onWork) {
     if (result.pass) { delete saved.spots[level.id]; save(); } else remember();
     const here = stepOf(saved, level) + 1, tempo = step().bpm ? `, at ${step().bpm} beats a minute` : '';
     const tail = {
-      learned: 'Level learned. It will come back for review tomorrow.',
+      learned: `Level learned. ${concertReady(saved)?.levels.includes(level.id) ? 'That was the last one in this chapter, so your concert is ready!' : 'It will come back for review tomorrow.'}`,
       up: here > was + 1 ? `Very secure, so you’ve jumped past step ${was + 1}. Next is step ${here}${tempo}.` : `Next is step ${here}${tempo}.`,
       down: 'Let’s make it easier for a moment and build back up.',
       slower: 'Let’s take it slower. Pass it here and the speed comes back.',
@@ -602,7 +629,7 @@ function whereLeft() {
 }
 
 // ---------- screens ----------
-function levelScreen(strand, level, { left, onNext, nextLabel, count, onLevel, onWork }) {
+function levelScreen(strand, level, { left, length, onNext, nextLabel, count, onLevel, onWork }) {
   let stop = () => {};
   const root = h('div'), title = h('h1'), clock = h('span', { className: 'clock' });
   const next = num(5, h('button', { onclick: onNext }, nextLabel));
@@ -617,12 +644,15 @@ function levelScreen(strand, level, { left, onNext, nextLabel, count, onLevel, o
     count?.();
     paint();
   };
+  const full = left && (length || left), rest = h('i'), bar = left == null ? '' : h('div', { className: 'timebar' }, rest);
+  if (bar) bar.setAttribute('aria-hidden', 'true');
   const paint = () => {
     if (left == null) return;
-    clock.textContent = remaining > 0 ? `${strand.title}: ${Math.ceil(remaining / 60)} min left` : `${strand.title}: time’s up, finish when you’re ready`;
+    rest.style.width = `${full ? Math.max(0, Math.min(100, remaining / full * 100)) : 0}%`;
+    clock.textContent = remaining > 0 ? `${strand.title}: ${Math.ceil(remaining / 60)} min left` : `${strand.title}: time’s up. Move on, or stay if you’re enjoying it`;
     next.className = remaining > 0 ? '' : 'main';
   };
-  app.replaceChildren(h('div', { className: 'top' }, title, clock), root, h('div', { className: 'actions' }, next));
+  app.replaceChildren(h('div', { className: 'top' }, title, clock), bar, root, h('div', { className: 'actions' }, next));
   paint(); show(level);
   const timer = setInterval(tick, 1000);
   leave = () => { clearInterval(timer); stop(); save(); };
@@ -649,72 +679,132 @@ function lessonScreen(lesson, onEnd, onWork) {
   scrollTo(0, 0);
 }
 
-function session() {
+function concertScreen(chapter, onEnd) {
+  leave();
+  const root = h('div'), day = dayOf(today());
+  app.replaceChildren(h('div', { className: 'top' }, h('h1', {}, chapter.song.title), h('span', { className: 'clock' }, `Concert: ${chapter.title}`)), root);
+  const stop = concert({ h, num, keyboard, cheer }, chapter, root, {
+    kept: saved.concerts[chapter.id],
+    onPlayed: (take, done, names) => {
+      const before = saved.concerts[chapter.id];
+      // A weaker try doesn't replace a performance you finished
+      if (done || !before?.done) saved.concerts[chapter.id] = { ...take, done: done || !!before?.done, day: today() };
+      if (done && !before?.done) day.concerts = [...(day.concerts || []), chapter.id];
+      save();
+      record({ part: 'Concert', title: chapter.song.title, bpm: take.bpm, result: `${take.right} of ${take.total} notes right, with a backing band.`, lines: [`played: ${names.join(' ')}`] });
+    },
+    onEnd: () => { leave(); leave = () => {}; onEnd(); },
+  });
+  const timer = setInterval(() => { if (!document.hidden) dayOf(today()).seconds++; }, 1000);
+  leave = () => { clearInterval(timer); stop(); save(); };
+  scrollTo(0, 0);
+}
+
+// Today's parts at a glance, in one line
+const glance = parts => h('p', { className: 'glance' }, ...parts.map(p => h('span', { className: p.done ? 'ok' : '' }, `${p.done ? '✓ ' : ''}${p.strand.title}`)));
+
+// Between two parts: what you just did, one thing to do next, and a way out
+function between(said) {
+  leave(); leave = () => {};
+  const parts = partsToday(saved, today()), todo = parts.filter(p => !p.done), root = h('div');
+  if (!todo.length) return go('#home');
+  let i = 0;
+  const show = () => {
+    const p = todo[i], lesson = p.level && lessonsFor(saved, p.level)[0];
+    root.replaceChildren(h('p', { className: 'dim' }, 'Next up'), h('div', { className: 'nextup' }, lesson ? `Short lesson: ${lesson.title}` : p.level?.title || `${p.strand.title}: a quick review`),
+      h('p', { className: 'dim' }, lesson ? `Then ${p.strand.title.toLowerCase()}` : `${p.strand.title}, ${p.minutes} minutes`),
+      h('div', { className: 'actions' }, num(1, h('button', { className: 'main', onclick: () => { piano.wake(); session(p.strand.id); } }, 'Go')),
+        todo.length > 1 ? num(2, h('button', { onclick: () => { i = (i + 1) % todo.length; show(); } }, 'Something else')) : '',
+        num(5, h('button', { onclick: () => go('#home') }, 'Stop here'))));
+  };
+  app.replaceChildren(h('h1', {}, said), glance(parts), root, h('p', { className: 'dim' }, 'Everything is saved, so stopping here is fine too.'));
+  show(); scrollTo(0, 0);
+}
+
+function session(pick) {
   const day = dayOf(today());
+  // A chapter that is ready ends in its concert, offered once a day
+  const ready = concertReady(saved);
+  if (ready && day.offered !== ready.id) { day.offered = ready.id; save(); return concertScreen(ready, () => between(saved.concerts[ready.id]?.done ? '♫ Concert done' : 'Saved for later')); }
   // Go on in the part you were in, even if that was another day, and then take the parts still to do
-  const place = saved.place?.from === 'session' ? saved.place : null, todo = s => !day.blocks[s.id];
-  let i = strands.findIndex(s => s.id === place?.strand && todo(s));
-  if (i < 0) i = strands.findIndex(todo);
-  if (i < 0) return home();
-  const strand = strands[i];
-  const done = () => { day.blocks[strand.id] = true; saved.place = null; save(); leave(); leave = () => {}; session(); };
+  const place = saved.place?.from === 'session' ? saved.place : null, todo = partsToday(saved, today()).filter(p => !p.done);
+  const part = todo.find(p => p.strand.id === (pick || place?.strand)) || todo[0];
+  if (!part) return location.hash === '#home' ? home() : go('#home');
+  const { strand } = part;
+  const done = () => { day.blocks[strand.id] = true; saved.place = null; save(); const c = concertReady(saved); if (c && day.offered !== c.id) return session(); between(`✓ ${strand.title} done`); };
   // Start with something due for review, then the level being learned
   const review = strand.id !== 'improvising' && dueReview(saved, strand.levels, today());
   const spent = (day.spent ||= {});
-  const total = strand.minutes * 60;
-  const open = (level, label, onNext) => { setPlace('session', strand.id, level.id); levelScreen(strand, level, { onLevel: () => learn(), left: Math.max(0, total - (spent[strand.id] || 0)), onNext, nextLabel: label, count: () => { spent[strand.id] = (spent[strand.id] || 0) + 1; } }); };
-  const following = strands.find((s, k) => k !== i && todo(s));
-  const after = following ? `Go to ${following.title.toLowerCase()}` : 'Finish for today';
+  const total = part.minutes * 60;
+  const onward = () => { const l = nextIn(saved, strand); return l && !isLearned(saved, l) ? learn() : done(); };
+  const open = (level, label, onNext) => { setPlace('session', strand.id, level.id); levelScreen(strand, level, { onLevel: onward, length: total, left: Math.max(0, total - (spent[strand.id] || 0)), onNext, nextLabel: label, count: () => { spent[strand.id] = (spent[strand.id] || 0) + 1; } }); };
   // Theory comes right before the level that needs it, and doesn't use up the time for this part
   const learn = () => {
     leave(); leave = () => {};
-    const now = current(saved, strand.levels), [lesson] = lessonsFor(saved, now);
-    if (lesson) { setPlace('session', strand.id, lesson.id); lessonScreen(lesson, learn); } else open(now, after, done);
+    const now = nextIn(saved, strand);
+    if (!now) return done();
+    const [lesson] = lessonsFor(saved, now);
+    if (lesson) { setPlace('session', strand.id, lesson.id); lessonScreen(lesson, () => { saved.place = null; save(); between(saved.lessons[lesson.id] === 'done' ? `✓ ${lesson.title}` : 'Skipped for now'); }); } else open(now, 'Next part', done);
   };
   const past = place?.strand === strand.id && place.id !== review?.id; // already beyond the review
-  if (review && !past && review !== current(saved, strand.levels)) open(review, 'Go to today’s level', learn);
+  if (review && !past && review !== part.level) open(review, part.level ? 'Go to today’s level' : 'Next part', learn);
   else learn();
 }
 
 function home() {
   leave(); leave = () => {};
   const day = saved.days[today()], blocks = day?.blocks || {};
-  const finished = strands.every(s => blocks[s.id]), begun = strands.some(s => blocks[s.id] || day?.spent?.[s.id]);
+  const parts = partsToday(saved, today()), chapter = chapterNow(saved), ready = concertReady(saved);
+  const finished = parts.every(p => p.done), begun = parts.some(p => p.done || day?.spent?.[p.strand.id]);
   const place = whereLeft();
   const plan = () => { saved.place = null; if (finished) { day.blocks = {}; day.spent = {}; } save(); piano.wake(); go('#session'); };
-  const planLabel = finished ? 'Practise another round' : begun ? 'Continue today’s practice' : 'Start today’s practice';
+  const planLabel = finished ? 'Another round' : place ? 'Today’s practice' : 'Go';
   const other = place && (place.from === 'level' || place.day !== today()); // somewhere outside today's practice
-  const minutes = s => { const used = day?.spent?.[s.id]; return used ? `${Math.max(0, Math.ceil((s.minutes * 60 - used) / 60))} min left` : `${s.minutes} min`; };
+  const minutes = p => { const used = day?.spent?.[p.strand.id]; return used ? `${Math.max(0, Math.ceil((p.minutes * 60 - used) / 60))} min left` : `${p.minutes} min`; };
   const week = Array.from({ length: 7 }, (_, i) => addDays(today(), i - 6));
-  const total = strands.reduce((a, s) => a + s.minutes, 0);
-  // A lesson several parts need is counted once, where it will come up
-  const counted = new Set();
-  const theory = s => {
-    const coming = blocks[s.id] ? [] : lessonsFor(saved, current(saved, s.levels)).filter(l => !counted.has(l)), n = coming.length;
-    coming.forEach(l => counted.add(l));
-    return n && `Starts with ${n === 1 ? 'a short lesson' : `${n} short lessons`}`;
-  };
+  const titles = ids => ids.map(id => path.find(l => l.id === id).title).join(', ');
+  // One thing to do next. A lesson comes first if the level needs it.
+  const next = parts.find(p => !p.done), lesson = next?.level && lessonsFor(saved, next.level)[0];
+  const upcoming = place ? place.text : lesson ? `Short lesson: ${lesson.title}` : next && (next.level?.title || `${next.strand.title}: a quick review`);
+  const played = Object.keys(saved.days).filter(k => seconds(k) >= 60 && k !== today()).sort().pop();
+  const back = played && played <= addDays(today(), -4) && !begun;
   const { button, problem } = connector();
+  const road = () => {
+    if (!chapter) return null;
+    const got = chapter.levels.filter(id => saved.learned[id]).length, all = chapter.levels.length;
+    const bar = h('div', { className: 'road' }, ...chapter.levels.map(id => h('i', { className: saved.learned[id] ? 'has' : '' })), h('b', {}, '♫'));
+    bar.setAttribute('role', 'img'); bar.setAttribute('aria-label', `${got} of ${all} learned, then the concert`);
+    return h('div', { className: 'chapter' }, h('h2', {}, `Chapter ${chapters.indexOf(chapter) + 1} of ${chapters.length}: ${chapter.title}`), bar,
+      h('p', { className: 'dim' }, `${got} of ${all} learned. At the end you play ${chapter.song.title.replace(/ \(.*/, '')} with a band.`));
+  };
+  const mastered = chapters.filter(c => saved.concerts[c.id]?.done), songs = path.filter(l => l.leads && isLearned(saved, l));
   app.replaceChildren(...[
-    h('h1', {}, finished ? 'Done for today' : 'Today’s practice'),
-    h('p', { className: 'dim' }, finished ? `You practised for ${Math.round(day.seconds / 60)} minutes. Anything more is a bonus.` : `${total} minutes in five parts. Stop between parts if you need to, and it will pick up where you left off.`),
-    place ? h('div', { className: 'left' }, h('p', {}, h('strong', {}, 'Where you left off')), h('p', {}, place.text), h('p', { className: 'dim' }, place.when)) : null,
-    h('ul', { className: 'rows' }, ...strands.map(s => h('li', {},
-      h('strong', {}, s.title), h('span', {}, `${current(saved, s.levels).title}`, h('div', { className: 'dim' }, theory(s) || s.why)),
-      blocks[s.id] ? h('span', { className: 'end ok' }, 'Done') : h('span', { className: 'end' }, minutes(s))))),
+    h('h1', {}, finished ? 'Done for today' : back ? 'Good to see you again' : 'Today’s practice'),
+    finished ? h('p', {}, `You practised for ${Math.round(day.seconds / 60)} minutes.${day.learned?.length ? ` New today: ${titles(day.learned)}.` : ''} Anything more is a bonus.`)
+      : back ? h('p', {}, 'Nothing is lost. One short part is a good start.') : null,
+    ready ? h('div', { className: 'left' }, h('p', {}, h('strong', {}, 'Your concert is ready')), h('p', {}, `You’ve learned everything in “${ready.title}”. Now play ${ready.song.title} with a band.`)) : null,
+    finished && !place ? null : h('div', {}, h('p', { className: 'dim' }, place ? `Where you left off, ${place.when.toLowerCase().replace(/^(\w+day)/, x => x[0].toUpperCase() + x.slice(1))}` : 'Next up'), h('div', { className: 'nextup' }, upcoming),
+      !place && !lesson && next ? h('p', { className: 'dim' }, `${next.strand.title}, ${minutes(next)}`) : null),
     h('div', { className: 'actions' },
       !connected() ? button : place
-        ? num(1, h('button', { className: 'main', onclick: () => { piano.wake(); go(place.from === 'level' ? `#level/${place.id}` : '#session'); } }, 'Continue where you left off'))
+        ? num(1, h('button', { className: 'main', onclick: () => { piano.wake(); go(place.from === 'level' ? `#level/${place.id}` : '#session'); } }, 'Continue'))
         : num(1, h('button', { className: 'main', onclick: plan }, planLabel)),
       connected() && other ? num(4, h('button', { onclick: plan }, planLabel)) : '',
-      num(2, h('button', { onclick: () => go('#levels') }, 'All levels')),
+      num(2, h('button', { onclick: () => go('#levels') }, 'Learning path')),
+      connected() && ready ? num(5, h('button', { onclick: () => { piano.wake(); go(`#concert/${ready.id}`); } }, 'Play your concert')) : '',
       Object.keys(tapes).length ? num(3, h('button', { onclick: () => go('#feedback') }, 'Get AI feedback')) : ''),
     connected() ? null : problem,
     awakeNote,
-    h('h2', {}, 'Last seven days, in minutes'),
+    glance(parts),
+    road(),
+    mastered.length || songs.length ? h('h2', {}, 'What you can do now') : null,
+    mastered.length || songs.length ? h('ul', { className: 'tips' }, ...mastered.map(c => h('li', {}, `You can ${c.can}.`)),
+      ...mastered.map(c => h('li', {}, 'You played ', h('a', { href: `#concert/${c.id}` }, c.song.title), ` with a band. Open it to hear yourself.`)),
+      songs.length ? h('li', {}, `${songs.length === 1 ? 'A piece' : `${songs.length} pieces`} you can play: `, ...songs.flatMap((l, i) => [i ? ', ' : '', h('a', { href: `#level/${l.id}` }, l.title)])) : null) : null,
+    h('h2', {}, 'Minutes you’ve played this week'),
     h('div', { className: 'week' }, ...week.map(k => {
       const [y, m, d] = k.split('-').map(Number), min = Math.round(seconds(k) / 60);
-      return h('div', { className: min ? 'has' : '' }, h('b', {}, String(min)), new Date(y, m - 1, d).toLocaleDateString('en', { weekday: 'short' }));
+      return h('div', { className: min ? 'has' : '' }, h('b', {}, min ? String(min) : ''), new Date(y, m - 1, d).toLocaleDateString('en', { weekday: 'short' }));
     })),
     h('p', { className: 'dim' }, 'The piano tells this app which keys you press, when and how hard. It can’t see your hands, so check your posture yourself, and see a teacher now and then if you can.'),
   ].filter(Boolean));
@@ -726,11 +816,13 @@ function levels() {
   const box = h('textarea', { placeholder: 'Paste a backup here to restore it' });
   box.setAttribute('aria-label', 'Backup');
   const told = h('p', { className: 'dim' }, 'Progress is kept in this browser only. Use a backup to move it to another device.');
-  const parts = [{ id: 'theory', title: 'Theory', levels: lessons }, ...strands];
-  const finished = l => isLearned(saved, l) || saved.lessons[l.id] === 'done';
-  const nowIn = s => s.levels.find(l => !finished(l)) || s.levels[s.levels.length - 1];
-  const all = parts.flatMap(s => s.levels);
-  let at = Math.max(0, all.findIndex(l => l.id === (chosen || current(saved, strands[0].levels).id)));
+  // Every row is a lesson, a level or a concert
+  const row = ({ lesson, level }) => (lesson ? { id: lesson.id, title: lesson.title, kind: 'Theory', done: saved.lessons[lesson.id] === 'done' }
+    : { id: level.id, title: level.title, kind: strandOf(level).title, done: isLearned(saved, level), open: openLevels(saved).includes(level), more: level.teaches && `Teaches ${level.teaches}. A step towards ${level.leads}.` });
+  const parts = chapters.map(c => ({ chapter: c, levels: [...contents(c).map(row), { id: c.id, title: c.song.title, kind: 'Concert', concert: true, done: !!saved.concerts[c.id]?.done, open: concertReady(saved) === c, more: 'Play it with a band, then hear yourself.' }] }));
+  const all = parts.flatMap(s => s.levels), nowIn = s => s.levels.find(l => !l.done) || s.levels[0];
+  const hashOf = l => `#${l.concert ? 'concert' : 'level'}/${l.id}`;
+  let at = Math.max(0, all.findIndex(l => l.id === (chosen || openLevels(saved)[0]?.id)));
   const choose = i => {
     document.getElementById(`row-${all[at].id}`).classList.remove('chosen');
     at = Math.max(0, Math.min(all.length - 1, i));
@@ -744,19 +836,19 @@ function levels() {
     choose(all.indexOf(nowIn(s)));
   };
   const bar = h('div', { className: 'actions sticky' },
-    num(1, h('button', { className: 'main', onclick: () => { piano.wake(); go(`#level/${all[at].id}`); } }, 'Open marked level')),
+    num(1, h('button', { className: 'main', onclick: () => { piano.wake(); go(hashOf(all[at])); } }, 'Open marked row')),
     num(2, h('button', { onclick: () => choose(at + 1) }, 'Down')),
     num(3, h('button', { onclick: () => choose(at - 1) }, 'Up')),
-    num(4, h('button', { onclick: nextPart }, 'Next part')),
+    num(4, h('button', { onclick: nextPart }, 'Next chapter')),
     num(5, h('button', { onclick: () => go('#home') }, 'Back')));
   app.replaceChildren(
-    h('h1', {}, 'All levels'),
-    h('p', { className: 'dim' }, 'Already know something? Open a later level and pass it. Everything before it is then marked as learned.'),
+    h('h1', {}, 'Learning path'),
+    h('p', { className: 'dim' }, 'Everything in the order that builds up best. Daily practice follows it for you. Already know something? Open a later level and pass it, and the earlier ones of the same kind count as learned.'),
     bar,
-    ...parts.flatMap(s => [h('h2', {}, s.title), h('ul', { className: 'rows' }, ...s.levels.map((l, i) => h('li', { id: `row-${l.id}` },
-      h('span', { className: finished(l) ? 'ok' : 'dim' }, finished(l) ? (s.id === 'theory' ? 'Done' : 'Learned') : s.id === 'theory' ? `Lesson ${i + 1}` : l === nowIn(s) ? 'Learning now' : `Level ${i + 1}`),
-      h('span', {}, l.title, l.teaches ? h('div', { className: 'dim' }, `Teaches ${l.teaches}. A step towards ${l.leads}.`) : null),
-      h('button', { onclick: () => { piano.wake(); chosen = l.id; go(`#level/${l.id}`); } }, 'Open'))))]),
+    ...parts.flatMap((s, i) => [h('h2', {}, `Chapter ${i + 1}: ${s.chapter.title}`), h('p', { className: 'dim' }, `Afterwards you can ${s.chapter.can}.`), h('ul', { className: 'rows' }, ...s.levels.map(l => h('li', { id: `row-${l.id}`, className: l.concert ? 'concert' : '' },
+      h('span', { className: l.done ? 'ok' : 'dim' }, l.done ? (l.concert ? '♫ Played' : l.kind === 'Theory' ? 'Done' : 'Learned') : l.open ? (l.concert ? 'Ready' : 'Learning now') : l.concert ? '♫' : ''),
+      h('span', {}, l.title, h('div', { className: 'dim' }, l.more ? `${l.kind}. ${l.more}` : l.kind)),
+      h('button', { onclick: () => { piano.wake(); chosen = l.id; go(hashOf(l)); } }, 'Open'))))]),
     h('h2', {}, 'Backup'), told, box,
     h('div', { className: 'actions' },
       h('button', { onclick: () => { box.value = JSON.stringify(saved); box.select(); navigator.clipboard?.writeText(box.value).then(() => { told.textContent = 'Backup copied.'; }, () => { told.textContent = 'Copy the text below.'; }); } }, 'Copy backup'),
@@ -829,16 +921,18 @@ const go = hash => { if (location.hash === hash) route(); else location.hash = h
 function route() {
   leave(); leave = () => {};
   const [name, id] = location.hash.slice(1).split('/');
-  if (!connected() && (name === 'session' || name === 'level')) return needPiano();
+  if (!connected() && (name === 'session' || name === 'level' || name === 'concert')) return needPiano();
   if (name === 'session') return session();
   if (name === 'levels') return levels();
   if (name === 'feedback') return feedback(id);
+  const show = name === 'concert' && chapters.find(c => c.id === id);
+  if (show) return concertScreen(show, () => go('#home'));
   if (name === 'level') {
     const lesson = lessons.find(l => l.id === id);
     if (lesson) return lessonScreen(lesson, () => go('#levels'), () => setPlace('level', null, lesson.id));
     const s = strands.find(x => x.levels.some(l => l.id === id));
     if (s) return levelScreen(s, s.levels.find(l => l.id === id), {
-      onWork: l => setPlace('level', s.id, l.id), nextLabel: 'Back to all levels',
+      onWork: l => setPlace('level', s.id, l.id), nextLabel: 'Back to the path',
       onNext: () => { if (saved.place?.from === 'level') saved.place = null; go('#levels'); },
     });
   }

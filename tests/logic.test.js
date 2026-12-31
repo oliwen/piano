@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { build, generate, midi, targets, echoes, whereIs, noteName } from '../js/music.js';
 import { strands, reading, technique, pieces, ear, chordNotes } from '../js/levels.js';
 import { lessons, lessonsFor } from '../js/lessons.js';
+import { chapters, path, contents, band, openLevels, partsToday, concertReady, chapterNow, nextIn } from '../js/path.js';
 import { scoreTimed, soundingTimes, mistakes, pedalling, pedalChanges, dynamics, weakFinger, scoreWaiting, hardBar, nextMove, isWrongKey, strayKeys } from '../js/scoring.js';
 import { playedTempo, timedDetail, buildReport } from '../js/report.js';
 import { fresh, applyResult, current, dueReview, addDays, playing, canSlow, slower, startFix, fixTempo, fixResult, guide } from '../js/progress.js';
@@ -326,4 +327,48 @@ test('a wrong key is told apart from a right key at the wrong moment', () => {
   assert.deepEqual(kinds([[60, 0], [63, 1010], [64, 2000]]), [[1, 63, 'wrong']]);
   assert.deepEqual(kinds([[60, 0], [62, 1450], [64, 2000]]), [[1, 62, 'late']]);
   assert.deepEqual(kinds([[60, 0], [62, 1000], [62, 1300], [64, 2000]]), [[1, 62, 'twice']]);
+});
+
+test('the path holds every level and lesson once, in an order that builds up', () => {
+  const all = strands.flatMap(s => s.levels);
+  assert.equal(path.length, all.length);
+  assert.equal(new Set(path).size, all.length);
+  assert.ok(path.every(Boolean));
+  for (const s of strands) assert.deepEqual(path.filter(l => s.levels.includes(l)), s.levels, `${s.id} keeps its own order`);
+  const shown = chapters.flatMap(contents).filter(x => x.lesson).map(x => x.lesson.id);
+  assert.deepEqual([...shown].sort(), lessons.map(l => l.id).sort());
+  const before = (a, b) => assert.ok(path.findIndex(l => l.id === a) < path.findIndex(l => l.id === b), `${a} before ${b}`);
+  before('t-touch', 'p-light'); before('r-eighths', 'p-ode'); before('e-inversions', 'p-close'); before('t-pedal', 'p-ballad'); before('r-bass', 'p-question');
+});
+test('concerts fit what has been learned, and the band keeps off your keys', () => {
+  for (const { id, song } of chapters) {
+    const b = build(song.score);
+    fullBars(b, id);
+    if (song.lead) fullBars(build({ time: b.time, rh: song.lead }), id);
+    assert.equal(song.chords.split('|').length, b.bars, id);
+    assert.ok(b.events.every(e => e.rest || e.fingers.length === e.midis.length), `${id} has fingers`);
+    const lead = song.lead ? build({ rh: song.lead }).notes : [], others = band(song, b, lead), mine = new Set(b.notes.map(n => n.midi));
+    assert.ok(others.length > b.bars && others.every(n => !mine.has(n.midi) && n.midi >= 36 && n.midi <= 84 && n.beat + n.beats <= b.bars * b.time), id);
+    assert.equal(others.filter(n => lead.some(l => l.midi === n.midi && l.beat === n.beat)).length, lead.length, `${id}: the whole tune is there`);
+    assert.ok(b.notes.every(n => n.midi >= 36 && n.midi <= 84), id);
+  }
+});
+test('daily practice follows the path', () => {
+  const s = fresh(), day = '2026-12-31', ids = () => partsToday(s, day).map(p => p.strand.id);
+  assert.deepEqual(ids(), ['improvising', 'technique', 'ear', 'reading'], 'music first, and the first piece waits for its notes');
+  assert.ok(partsToday(s, day).every(p => p.minutes <= 5), 'short parts');
+  const learn = id => { s.learned[id] = { stage: 0, due: '2027-02-01' }; };
+  ['i-black', 't-five-r', 'e-two'].forEach(learn);
+  assert.ok(ids().includes('pieces'));
+  assert.equal(nextIn(s, strands[4]).id, 'i-black', 'there is always something to improvise');
+  assert.equal(concertReady(s), undefined);
+  chapters[0].levels.forEach(learn);
+  assert.equal(concertReady(s), chapters[0]);
+  assert.equal(chapterNow(s), chapters[1]);
+  s.concerts['c-first'] = { done: true };
+  assert.equal(concertReady(s), undefined);
+  // At every point on the way there are at least two kinds of practice, and never a dead end
+  for (const l of path) { learn(l.id); assert.ok(partsToday(s, day).length >= 2, l.id); }
+  assert.equal(openLevels(s).length, 0);
+  assert.equal(partsToday(s, day).length, 5, 'when all is learned, all parts stay open');
 });

@@ -36,7 +36,7 @@ function handOver(h, keyboard) {
 
 export function teach({ h, num, keyboard, onEnd, onCard, from }, lesson, root) {
   const keys = keyboard(36, 84);
-  const count = h('p', { className: 'dim' }), ask = h('div', { className: 'prompt' }), stage = h('div');
+  const count = h('div', { className: 'road cards' }), ask = h('div', { className: 'prompt' }), stage = h('div');
   const note = h('div', { id: 'say' }), actions = h('div', { className: 'actions' });
   note.setAttribute('role', 'status');
   const over = handOver(h, keys.box);
@@ -235,7 +235,7 @@ export function teach({ h, num, keyboard, onEnd, onCard, from }, lesson, root) {
     quiet(); keys.hint(); over.hide(); piano.wake();
     const card = lesson.cards[at];
     root.dataset.card = at;
-    count.textContent = `${at + 1} of ${lesson.cards.length}`;
+    count.replaceChildren(...lesson.cards.map((_, i) => h('i', { className: i < at ? 'has' : i === at ? 'here' : '' })), h('span', { className: 'dim' }, `${at + 1} of ${lesson.cards.length}`));
     ask.textContent = card.ask;
     stage.replaceChildren(); say('');
     const tools = { h, keys, stage, say, listen, done, actions, skip, button, next, quiet, slip: () => { slips++; }, setRun: r => { run = r; } };
