@@ -12,20 +12,20 @@ const NOTE = {
 };
 const shape = dur => `<svg viewBox="0 0 38 52" class="note" aria-hidden="true">${NOTE[dur[0]]}${dur[1] ? '<circle cx="31" cy="41" r="2.5"/>' : ''}</svg>`;
 
-export function teach({ h, num, keyboard, onEnd }, lesson, root) {
+export function teach({ h, num, keyboard, onEnd, onCard, from }, lesson, root) {
   const keys = keyboard(36, 84);
   const count = h('p', { className: 'dim' }), ask = h('div', { className: 'prompt' }), stage = h('div');
   const note = h('div', { id: 'say' }), actions = h('div', { className: 'actions' });
   note.setAttribute('role', 'status');
   root.replaceChildren(count, ask, stage, note, actions, keys.box);
-  let at = 0, slips = 0, run = null, off = null;
+  let at = Math.min(from?.card || 0, lesson.cards.length - 1), slips = from?.slips || 0, run = null, off = null;
 
   const say = (text, cls = '') => { note.className = cls; note.textContent = text; };
   const quiet = () => { run?.stop(); run = null; off?.(); off = null; keys.dark(); piano.setPlaying(false); };
   const listen = fn => { piano.setPlaying(true); off = piano.onInput(fn); };
   const button = (key, label, fn, main) => num(key, h('button', { className: main ? 'main' : '', onclick: () => { piano.wake(); fn(); } }, label));
   const skip = key => button(key, 'Skip lesson', () => { quiet(); onEnd(false, slips); });
-  const next = () => { if (++at < lesson.cards.length) show(); else { quiet(); onEnd(true, slips); } };
+  const next = () => { if (++at < lesson.cards.length) { onCard?.(at, slips); show(); } else { quiet(); onEnd(true, slips); } };
 
   // Straight on after a quick task; wait for you when there is something to read
   function done(text = 'Yes.') {
@@ -77,11 +77,13 @@ export function teach({ h, num, keyboard, onEnd }, lesson, root) {
       const { midi: want, ev } = list[i];
       if (card.any ? e.midi % 12 !== want % 12 : e.midi !== want) {
         wrong++; slips++;
-        say(!card.any && e.midi % 12 === want % 12 ? 'Right letter, but another octave. Use the one near middle C.' : `That was ${name(e.midi)}. ${wrong > 1 || !card.hint ? 'The key is marked below.' : card.hint}`);
+        keys.wrong(e.midi);
+        if (ev) { view.unflag(); view.flag(ev, e.midi); }
+        say(!card.any && e.midi % 12 === want % 12 ? 'Right letter, but another octave. Use the one near middle C.' : `That was ${name(e.midi)}. ${wrong > 1 || !card.hint ? 'The key is marked below.' : card.hint}`, 'bad');
         if (wrong > 1) keys.hint([want]);
         return;
       }
-      if (ev) view.mark(ev, 'good');
+      if (ev) { view.mark(ev, 'good'); view.unflag(); }
       wrong = 0;
       say(`${name(want)}.`);
       if (++i < list.length) return cue();
@@ -107,7 +109,8 @@ export function teach({ h, num, keyboard, onEnd }, lesson, root) {
       const close = got[got.length - 1] - got[0] === want[want.length - 1] - want[0];
       if (letters(got) === letters(want) && close) return done();
       wrong++; slips++;
-      say(wrong > 1 || !card.hint ? 'Not quite. The keys are marked below. Let go and press them together.' : `Not quite. ${card.hint}`);
+      got.filter(n => !want.some(w => w % 12 === n % 12)).forEach(n => keys.wrong(n));
+      say(wrong > 1 || !card.hint ? 'Not quite. The keys are marked below. Let go and press them together.' : `Not quite. ${card.hint}`, 'bad');
       if (wrong > 1) keys.hint(want, fingers);
     });
     actions.replaceChildren(skip('1+2'));
@@ -185,7 +188,7 @@ export function teach({ h, num, keyboard, onEnd }, lesson, root) {
     const answer = i => {
       if (i === card.answer) return done();
       slips++;
-      say(`Not quite. ${card.hint}`);
+      say(`Not quite. ${card.hint}`, 'bad');
       if (card.listen) hear(card.listen);
     };
     actions.replaceChildren(...card.choose.map((label, i) => button(i + 1, label, () => answer(i))),

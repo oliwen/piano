@@ -29,6 +29,8 @@ button:focus-visible, a:focus-visible { outline:3px solid var(--on); outline-off
 .week div { width:58px; text-align:center; font-size:15px; color:var(--dim); }
 .week b { display:block; height:34px; line-height:34px; border-radius:6px; border:1px solid var(--line); color:var(--ink); font-variant-numeric:tabular-nums; }
 .week .has b { background:var(--on); border-color:var(--on); color:var(--bg); }
+.left { border-left:6px solid var(--on); padding:4px 0 4px 14px; margin:14px 0; }
+.left p { margin:0; }
 .top { display:flex; gap:20px; align-items:baseline; justify-content:space-between; }
 .clock { font-variant-numeric:tabular-nums; color:var(--dim); white-space:nowrap; }
 .tips { margin:6px 0 14px; padding-left:20px; max-width:75ch; }
@@ -40,6 +42,9 @@ button:focus-visible, a:focus-visible { outline:3px solid var(--on); outline-off
 #score .off path { fill:#a86400 !important; stroke:#a86400 !important; }
 #score .past path { fill:#a9adb3 !important; stroke:#a9adb3 !important; }
 #score .now path { fill:#1746a2 !important; stroke:#1746a2 !important; }
+#score .flags path { fill:none; stroke:#b8371d; stroke-width:3; stroke-linecap:round; }
+#score .flags text { font:700 14px system-ui,sans-serif; fill:#b8371d; stroke:#fff; stroke-width:4; paint-order:stroke; text-anchor:middle; }
+#score .flags .timing { fill:#a86400; }
 #score .pointer rect { fill:#ffe08a; stroke:none; }
 #score .pointer path { fill:#1746a2; stroke:none; }
 .prompt { font-size:34px; line-height:1.25; font-weight:600; min-height:96px; padding:20px 0 0; }
@@ -51,6 +56,9 @@ button:focus-visible, a:focus-visible { outline:3px solid var(--on); outline-off
 .key.w { height:100%; background:#fff; } .key.b { height:62%; background:#22252a; z-index:1; }
 .key.w.hint { background:#b9dcd8; } .key.b.hint { background:#3f8f89; }
 .key.down { background:var(--on) !important; }
+.key.wrong { background:#b8371d !important; }
+.key.wrong::before { content:'✕'; position:absolute; top:6px; left:0; right:0; text-align:center; font-size:18px; font-weight:700; color:#fff; }
+.key.w.wrong::before { top:auto; bottom:42px; } .key.wrong span, .key.wrong::after { color:#fff !important; }
 #problem { color:var(--bad); min-height:1.45em; }
 label { display:block; margin:14px 0 4px; font-weight:600; }
 select { font:inherit; min-height:44px; padding:8px 12px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--ink); max-width:100%; }

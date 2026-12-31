@@ -5,7 +5,8 @@ export function addDays(key, n) {
   return dayKey(new Date(y, m - 1, d + n));
 }
 
-export const fresh = () => ({ version: 1, steps: {}, fails: {}, learned: {}, days: {}, slow: {}, lessons: {} });
+export const fresh = () => ({ version: 1, steps: {}, fails: {}, learned: {}, days: {}, slow: {}, lessons: {}, place: null, spots: {} });
+// place is the screen you were on last. spots holds how far you got in each unfinished lesson or level, by id.
 export const isLearned = (s, level) => !!s.learned[level.id];
 export const current = (s, levels) => levels.find(l => !isLearned(s, l)) || levels[levels.length - 1];
 export const stepOf = (s, level) => Math.min(s.steps[level.id] || 0, level.steps.length - 1);

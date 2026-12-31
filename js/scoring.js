@@ -94,6 +94,23 @@ export function mistakes(expected, { hits, extraNotes }, beatMs) {
   });
 }
 
+// While you play: is this key wrong for this moment? A right key a little early or late is not a wrong key.
+export function isWrongKey(expected, midi, t, beatMs) {
+  const window = Math.min(400, beatMs * 0.45), nearest = Math.min(...expected.map(e => Math.abs(e.t - t)));
+  return !expected.some(e => e.midi === midi && Math.abs(e.t - t) <= Math.max(window, nearest));
+}
+
+// Afterwards: every press that matched no note, with the note it was closest to.
+// kind is 'wrong' for another key, or 'early', 'late' or 'twice' for the right one.
+export function strayKeys(expected, { hits, extraNotes }) {
+  return extraNotes.map(p => {
+    const near = expected.map((e, index) => ({ e, index, gap: Math.abs(e.t - p.t) }))
+      .sort((a, b) => a.gap - b.gap || (b.e.midi === p.midi) - (a.e.midi === p.midi) || !!hits[a.index] - !!hits[b.index])[0];
+    const kind = near.e.midi !== p.midi ? 'wrong' : hits[near.index] ? 'twice' : p.t < near.e.t ? 'early' : 'late';
+    return { index: near.index, midi: p.midi, kind };
+  });
+}
+
 // The finger that plays clearly softer than the rest, if there is one
 export function weakFinger(notes, hits) {
   const by = {};

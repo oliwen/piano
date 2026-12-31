@@ -2,11 +2,12 @@ import { build, generate, targets, echoes, midi, noteName, whereIs } from './mus
 import { strands, chordNotes, chordLabel } from './levels.js';
 import { lessons, lessonsFor } from './lessons.js';
 import { teach } from './lesson.js';
-import { scoreTimed, soundingTimes, mistakes, scoreWaiting, weakFinger, dynamics, pedalling, hardBar, nextMove } from './scoring.js';
+import { scoreTimed, soundingTimes, mistakes, scoreWaiting, weakFinger, dynamics, pedalling, hardBar, nextMove, isWrongKey, strayKeys } from './scoring.js';
 import { fresh, applyResult, current, stepOf, playing, canSlow, slower, faster, isLearned, dueReview, dayKey, addDays, startFix, fixTempo, fixResult, guide } from './progress.js';
 import { buildReport, timedDetail, fullName } from './report.js';
 import * as piano from './piano.js';
 import { draw } from './staff.js';
+import * as awake from './awake.js';
 
 const KEY = 'piano-practice';
 const app = document.getElementById('app');
@@ -19,6 +20,7 @@ const h = (tag, props = {}, ...kids) => {
 const num = (key, el) => { el.dataset.key = key; return el; };
 let lastMenu = -Infinity;
 piano.onMenu(key => {
+  awake.stir();
   const now = performance.now();
   const button = document.querySelector(`[data-key="${key}"]`);
   if (!button || (key.length === 1 && now - lastMenu < 300)) return false;
@@ -26,7 +28,10 @@ piano.onMenu(key => {
   button.click();
   return true;
 });
-addEventListener('pointerdown', () => piano.wake());
+addEventListener('pointerdown', () => { piano.wake(); awake.stir(); });
+piano.onInput(awake.stir);
+const awakeNote = h('p', { className: 'dim', hidden: true }, 'This browser won’t let the app keep the screen on. On an iPad, set Settings, Display & Brightness, Auto-Lock to Never while you practise.');
+awake.state.onchange = () => { awakeNote.hidden = !awake.state.refused; };
 
 const load = () => { try { return { ...fresh(), ...JSON.parse(localStorage.getItem(KEY)) }; } catch { return fresh(); } };
 let saved = load();
@@ -61,6 +66,7 @@ piano.state.onchange = () => {
   // Plugging in opens the screen that was waiting; unplugging stops practice
   if (was !== null && was !== connected()) { was = connected(); route(); }
   was = connected();
+  if (was) awake.stir();
 };
 function connector() {
   const problem = h('p', { id: 'problem' });
@@ -99,7 +105,9 @@ function keyboard(low, high) {
     box.append(el);
   }
   const off = piano.onInput(e => { if (e.type !== 'pedal') els[e.midi]?.classList.toggle('down', e.type === 'on'); });
-  return { box, off, 
+  return { box, off,
+    // A key that wasn't the right one, shown long enough to see after a quick press
+    wrong: n => { const el = els[n]; if (!el) return; clearTimeout(el.timer); el.classList.add('wrong'); el.timer = setTimeout(() => el.classList.remove('wrong'), 1200); },
     // fingers: which finger goes on a marked key, by key number
     hint: (list = [], fingers = {}) => Object.entries(els).forEach(([n, el]) => {
       el.classList.toggle('hint', list.includes(Number(n)));
@@ -111,10 +119,13 @@ function keyboard(low, high) {
 
 // ---------- one level ----------
 const HAND = { r: 'Right hand', l: 'Left hand', both: 'Hands together' };
-function practice(strand, level, root) {
+function practice(strand, level, root, onWork) {
+  let spot = saved.spots[level.id];
+  if (spot?.step !== stepOf(saved, level)) spot = null; // the level has moved on since
   let run = null, stops = [], music = null, climbed = false;
   let part = null, fix = null, fixed = false;       // the first and last bar being repaired, and how the repair is going
   let move = null, tried = false, heard = false; // what the last attempt calls for, and what you have done so far
+  let paused = null; // the answers so far, in an exercise without a beat that was stopped halfway
   const step = () => playing(saved, level);
   const name = n => noteName(n, music?.built.key);
   const tempo = () => (fix ? fixTempo(fix) : step().bpm);
@@ -134,6 +145,12 @@ function practice(strand, level, root) {
     stepLine, stage, note, actions, startLine, keys.box,
   );
 
+  // Keeps your place in this level, so it can go on from here after a break
+  const remember = () => {
+    onWork?.();
+    saved.spots[level.id] = { step: stepOf(saved, level), source: level.spec && music.source, hard: music?.hard, move, fix, fixed, paused };
+    save();
+  };
   const tape = (result, more = {}) => {
     const s = step();
     record({ part: strand.title, title: level.title, hands: s.hands && HAND[s.hands].toLowerCase(), bpm: tempo() || undefined, result, ...more });
@@ -158,10 +175,12 @@ function practice(strand, level, root) {
     const outcome = applyResult(saved, strand.levels, level, result, today());
     save();
     climbed = outcome === 'up';
+    paused = null;
     // When the app has already made it easier, hear it that way before you play
     const eased = ['slower', 'down', 'review-slower'].includes(outcome);
     move = eased ? 'listen' : next === 'slower' && !canSlow(saved, level) ? (music.hard ? 'fix' : 'again') : next;
     if (move === 'fix' && !music.hard) move = 'again';
+    if (result.pass) { delete saved.spots[level.id]; save(); } else remember();
     const here = stepOf(saved, level) + 1, tempo = step().bpm ? `, at ${step().bpm} beats a minute` : '';
     const tail = {
       learned: 'Level learned. It will come back for review tomorrow.',
@@ -202,6 +221,7 @@ function practice(strand, level, root) {
     halt();
     piano.wake();
     tried = true;
+    remember();
     const { built, view } = music, bpm = tempo(), beatMs = 60000 / bpm;
     view.clear(); keys.hint();
     const [first, last] = part || [0, built.bars - 1], help = guide(saved, level, !!fix);
@@ -209,14 +229,20 @@ function practice(strand, level, root) {
     const from = first * built.time, beats = (last - first + 1) * built.time;
     const start = performance.now() + 400 + built.time * beatMs;
     const time = beat => start + (beat - from) * beatMs;
-    const played = [], pedal = [];
+    const played = [], pedal = [], expected = notes.map(n => ({ midi: n.midi, t: time(n.beat), len: n.beats * beatMs }));
     run = piano.timeline();
     for (let b = -built.time; b < beats; b++) run.click(start + b * beatMs, ((b % built.time) + built.time) % built.time === 0);
     for (let b = 0; b < built.time; b++) run.at(start - (built.time - b) * beatMs, () => say(`Get ready: ${b + 1}`));
     for (let b = first; b <= last; b++) run.at(time(b * built.time) - 60, () => { if (help !== 'none') view.bar(b); if (b === first) say('Play'); });
     if (help === 'arrow') follow(first, last, time);
     listen(e => {
-      if (e.type === 'on' && e.t > start - beatMs * 0.5) played.push({ midi: e.midi, t: e.t, v: e.v });
+      if (e.type === 'on' && e.t > start - beatMs * 0.5) {
+        played.push({ midi: e.midi, t: e.t, v: e.v });
+        if (isWrongKey(expected, e.midi, e.t, beatMs)) {
+          keys.wrong(e.midi);
+          view.flag(notes[expected.reduce((a, x, i) => (Math.abs(x.t - e.t) < Math.abs(expected[a].t - e.t) ? i : a), 0)].ev, e.midi);
+        }
+      }
       if (e.type === 'off') { const p = played.findLast(x => x.midi === e.midi && x.held == null); if (p) p.held = e.t - p.t; }
       if (e.type === 'pedal') pedal.push(e);
     });
@@ -224,12 +250,15 @@ function practice(strand, level, root) {
     run.at(time(from + beats) + 250, () => {
       view.bar(-1); view.point();
       soundingTimes(played, pedal, time(from + beats));
-      const r = scoreTimed(notes.map(n => ({ midi: n.midi, t: time(n.beat), len: n.beats * beatMs })), played, beatMs);
+      const r = scoreTimed(expected, played, beatMs);
       built.events.filter(e => !e.rest && e.bar >= first && e.bar <= last).forEach(e => {
         const has = test => notes.some((n, i) => n.ev === e && test(i));
         view.mark(e, has(i => !r.hits[i]) ? 'bad' : !r.pass && has(i => r.off[i]) ? 'off' : 'good');
       });
-      const slips = mistakes(notes.map(n => ({ t: time(n.beat) })), r, beatMs);
+      const slips = mistakes(expected, r, beatMs), stray = strayKeys(expected, r);
+      view.unflag();
+      stray.forEach(s => view.flag(notes[s.index].ev, s.midi, s.kind));
+      const legend = stray.some(s => s.kind === 'wrong') ? ' Each red cross is a key you played that isn’t in the music.' : '';
       const more = coach(r, notes, played, slips, { pedal, time, beatMs, lastBeat: beats });
       const text = `${r.right} of ${r.total} notes right.`, hard = hardBar(notes, r);
       tape(`${text} ${r.pass ? 'Passed.' : 'Not passed.'} ${more}`, { ...timedDetail({ notes, result: r, beatMs, pedal, start: time(0) }), bar: part ? partName() : undefined });
@@ -244,20 +273,20 @@ function practice(strand, level, root) {
           again: 'Not clean yet. Same bars, same tempo.',
           slower: `Let’s take these bars down to ${tempo()} beats a minute.`,
         }[was];
-        say(`${text} ${tail}`, clean ? 'good' : 'bad', clean ? '' : more);
-        describe();
+        say(`${text} ${tail}`, clean ? 'good' : 'bad', clean ? '' : more + legend);
+        describe(); remember();
         ready(true);
       } else {
         // The hard bar, together with the bar that leads into it
         music.hard = hard && built.bars > 2 ? [Math.max(0, hard.bar - 1), Math.max(1, hard.bar)] : null;
-        finish(r, text, more, nextMove(r, hard));
+        finish(r, text, more + legend, nextMove(r, hard));
       }
     });
   }
   // "Bar 2: you played F instead of E." for the first two mistakes
   const explain = (notes, slips) => slips.slice(0, 2).map(({ index, played }) => {
     const n = notes[index], want = name(n.midi);
-    const what = played == null ? `you missed the ${want}` : played % 12 === n.midi % 12
+    const what = played == null ? `you missed the ${want}` : played === n.midi ? `the ${want} came at the wrong time` : played % 12 === n.midi % 12
       ? `you played ${want} in the wrong octave` : `you played ${name(played)} instead of ${want}`;
     return `Bar ${n.bar + 1}: ${what}.`;
   }).join(' ');
@@ -304,32 +333,38 @@ function practice(strand, level, root) {
   }
 
   // ----- reading without a beat -----
+  const noteAt = () => `note ${paused.tries.length + 1} of ${targets(music.built).length}`;
+  const showTries = () => targets(music.built).slice(0, paused.tries.length).forEach((x, k) => x.notes.forEach(n => music.view.mark(n.ev, paused.tries[k].wrong ? 'bad' : 'past')));
   function waiting() {
     halt();
     tried = true;
-    const { built, view } = music, list = targets(built), tries = [];
-    let i = 0, wrong = 0, since = performance.now(), got = new Set();
+    const { built, view } = music, list = targets(built), tries = paused?.tries || [];
+    let i = tries.length, wrong = paused?.wrong || 0, since = performance.now(), got = new Set();
     view.clear(); keys.hint();
+    if (paused) showTries();
+    const keep = () => { paused = tries.length || wrong ? { tries, wrong } : null; remember(); };
+    keep();
     const show = () => { list[i].notes.forEach(n => view.mark(n.ev, 'now')); view.point(list[i].notes.map(n => n.ev)); };
     show();
     say('Play the note under the arrow. I’ll wait.');
-    buttons(['Stop', () => { halt(); view.point(); say('Stopped.'); ready(true); }]);
+    buttons(['Stop', () => { halt(); view.point(); say(paused ? `Stopped at ${noteAt()}.` : 'Stopped.'); ready(true); }]);
     listen(e => {
       if (e.type !== 'on') return;
       const need = list[i].notes.map(n => n.midi);
       if (!need.includes(e.midi)) {
-        wrong++;
-        if (wrong === 1) say(need.some(n => n % 12 === e.midi % 12) ? 'Right letter, wrong octave.' : `That was ${name(e.midi)}. Is the note ${e.midi < need[0] ? 'higher' : 'lower'}?`);
-        else { say(`It’s ${need.map(name).join(' and ')}. The key is marked below.`); keys.hint(need); }
+        wrong++; keep();
+        keys.wrong(e.midi); view.unflag(); view.flag(list[i].notes[0].ev, e.midi);
+        if (wrong === 1) say(need.some(n => n % 12 === e.midi % 12) ? 'Right letter, wrong octave.' : `That was ${name(e.midi)}. Is the note ${e.midi < need[0] ? 'higher' : 'lower'}?`, 'bad');
+        else { say(`${need.some(n => n % 12 === e.midi % 12) ? 'Right letter, wrong octave.' : `That was ${name(e.midi)}.`} It’s ${need.map(name).join(' and ')}. ${need.length > 1 ? 'The keys are' : 'The key is'} marked below.`, 'bad'); keys.hint(need); }
         return;
       }
       got.add(e.midi);
       if (!need.every(n => got.has(n))) return;
       tries.push({ wrong, ms: e.t - since, name: need.map(fullName).join('+') });
       list[i].notes.forEach(n => view.mark(n.ev, wrong ? 'bad' : 'past'));
-      if (wrong) say('Yes.');
-      keys.hint(); wrong = 0; since = e.t; got = new Set();
-      if (++i < list.length) return show();
+      if (wrong) say('Yes.', 'good');
+      view.unflag(); keys.hint(); wrong = 0; since = e.t; got = new Set();
+      if (++i < list.length) { keep(); return show(); }
       view.point();
       list.forEach((x, k) => x.notes.forEach(n => view.mark(n.ev, tries[k].wrong ? 'bad' : 'good')));
       const r = scoreWaiting(tries);
@@ -343,10 +378,11 @@ function practice(strand, level, root) {
   // ----- ear and chords -----
   function earRound() {
     halt();
-    const { type, chords } = level.ear, phrases = type === 'echo' && echoes(level.ear), total = 8, tries = [];
+    const { type, chords } = level.ear, phrases = type === 'echo' && echoes(level.ear), total = 8, tries = paused?.tries || [];
     const prompt = h('div', { className: 'prompt' });
     stage.replaceChildren(prompt);
-    const answers = [];
+    const answers = paused?.answers || [];
+    remember();
     let want = [], heard = [], held = new Set(), wrong = 0, open = false, since = 0, setup, last = '';
     const listenAgain = () => {
       run?.stop(); run = piano.timeline(); open = false; heard = [];
@@ -387,10 +423,15 @@ function practice(strand, level, root) {
     const answer = (good, got) => {
       open = false;
       answers.push(`${type === 'echo' ? 'Echo' : setup} [${want.map(fullName).join(' ')}]: ${good ? 'right' : `played ${got.map(fullName).join(' ')}`}`);
-      if (good) { tries.push({ wrong, ms: performance.now() - since }); say('Yes.', 'good'); run ||= piano.timeline(); run.at(performance.now() + 900, next); return; }
+      if (good) { tries.push({ wrong, ms: performance.now() - since }); paused = { tries, answers }; remember(); say('Yes.', 'good'); run ||= piano.timeline(); run.at(performance.now() + 900, next); return; }
       wrong++;
       if (wrong >= 2) keys.hint(want);
-      say(wrong >= 2 ? 'The keys are marked below. Play them and listen.' : 'Not quite. Try again.', 'bad');
+      // In an echo the last key is the one that went wrong. In a chord, any key that doesn't belong.
+      const bad = type === 'echo' ? got.slice(-1) : got.filter(n => !want.some(w => w % 12 === n % 12));
+      bad.forEach(n => keys.wrong(n));
+      const what = type === 'echo' ? `Note ${got.length} was wrong: you played ${noteName(got[got.length - 1])}.`
+        : bad.length ? `${bad.map(n => noteName(n)).join(' and ')} ${bad.length > 1 ? 'don’t' : 'doesn’t'} belong here.` : 'Right notes, but another one goes at the bottom.';
+      say(`${what} ${wrong >= 2 ? 'The keys are marked below. Play them and listen.' : 'Try again.'}`, 'bad');
       heard = []; open = true;
       if (type === 'echo' && wrong < 3) listenAgain();
     };
@@ -411,13 +452,14 @@ function practice(strand, level, root) {
         answer(same && (type === 'build' || got[0] % 12 === want[0] % 12), got);
       }
     });
-    buttons(type === 'echo' || type === 'quality' ? ['Hear it again', listenAgain] : null, ['Stop', () => { halt(); stage.replaceChildren(); say('Stopped.'); ready(true); }]);
+    buttons(type === 'echo' || type === 'quality' ? ['Hear it again', listenAgain] : null, ['Stop', () => { halt(); stage.replaceChildren(); say(paused ? `Stopped after ${tries.length} of ${total}.` : 'Stopped.'); ready(true); }]);
     next();
   }
 
   // ----- improvising -----
   function improvise() {
     halt();
+    remember();
     const { allow, chords } = level.improv, beatMs = 60000 / step().bpm, start = performance.now() + 500, rounds = 6;
     const range = []; for (let n = 60; n <= 84; n++) if (allow.includes(n % 12)) range.push(n);
     keys.hint(range);
@@ -442,9 +484,9 @@ function practice(strand, level, root) {
   }
 
   // ----- between attempts -----
-  function newMusic() {
-    part = fix = move = null;
-    if (level.spec) music = { built: build(generate(level.spec)) };
+  function newMusic(source = level.spec && generate(level.spec)) {
+    part = fix = move = paused = null;
+    if (level.spec) music = { built: build(source), source };
     else if (level.score) music = { built: build(level.score, step().hands || 'both'), hands: step().hands };
     if (music) showScore(level.spec ? 'first' : 'all');
   }
@@ -452,11 +494,11 @@ function practice(strand, level, root) {
   // Hear the hard bars slowly, then repair them
   function startFixing() {
     part = music.hard; fix = startFix(step().bpm); fixed = false;
-    describe(); demo();
+    remember(); describe(); demo();
   }
   function leaveFixing() {
     part = fix = null; fixed = false; move = 'again';
-    music.view.clear(); describe(); say('');
+    remember(); music.view.clear(); describe(); say('');
   }
   // Marks where the hands go before you start
   function position() {
@@ -483,6 +525,7 @@ function practice(strand, level, root) {
     const go = level.ear ? earRound : level.improv ? improvise : () => (step().bpm ? timed() : waiting());
     const fresh = () => { climbed = false; newMusic(); say(''); go(); };
     if (part) return buttons(fixed ? ['Put it back', () => { leaveFixing(); timed(); }, true] : [`Play bars ${partName()}`, timed, true], ['Listen', demo], ['Whole thing', () => { leaveFixing(); ready(true); }]);
+    if (paused) return buttons(['Carry on', go, true], ['Start again', () => { paused = null; go(); }], level.spec && ['New music', fresh]);
     const orStep = text => (climbed ? `Go to step ${stepOf(saved, level) + 1}` : text);
     if (learned) return buttons(['Next level', () => mount(current(saved, strand.levels)), true], ['Play this again', fresh]);
     // The music stays as it is, so you can try the same thing at another speed
@@ -495,7 +538,7 @@ function practice(strand, level, root) {
     if (again && move === 'listen' && !level.ear && !level.improv) return buttons(['Hear it first', () => { move = 'again'; hear(); }, true], !moved && replay);
     if (level.spec) {
       if (!again) return buttons(['Start', go, true], ...speed);
-      return move === 'on' ? buttons([orStep('New music'), fresh, true], replay, ['Listen', hear], ...speed) : buttons([...replay, true], ['Listen', hear], ...speed);
+      return move === 'on' ? buttons([orStep('New music'), fresh, true], replay, ['Listen', hear], ...speed) : buttons([...replay, true], ['Listen', hear], spot && ['New music', fresh], ...speed);
     }
     if (!level.score) return buttons([again ? orStep('Go again') : 'Start', () => { climbed = false; go(); }, true]);
     const start = ['Start', () => { climbed = false; timed(); }];
@@ -504,16 +547,43 @@ function practice(strand, level, root) {
   }
   const mount = next => { stop(); root.dispatchEvent(new CustomEvent('level', { detail: next })); };
   const stop = () => { halt(); keys.off(); };
-  describe(); newMusic(); ready();
+  newMusic(spot?.source);
+  if (spot) {
+    ({ move, fix, fixed, paused } = spot);
+    if (music) music.hard = spot.hard;
+    if (fix) part = music.hard;
+    if (paused && !level.ear) showTries();
+    say(fix ? `You left off fixing bars ${partName()}.` : paused ? `You left off at ${level.ear ? `question ${Math.min(8, paused.tries.length + 1)} of 8` : noteAt()}.`
+      : level.spec ? 'This is the music you had last time.' : 'You left off here.');
+  }
+  describe(); ready(!!move);
   return stop;
 }
 
+// ---------- where you left off ----------
+// from is 'session' for daily practice or 'level' for something opened from the list
+const setPlace = (from, strand, id) => { saved.place = { from, strand, id, day: today() }; save(); };
+function whereLeft() {
+  const p = saved.place, spot = p && saved.spots[p.id], strand = p && strands.find(s => s.id === p.strand);
+  if (!p) return null;
+  const lesson = lessons.find(l => l.id === p.id), level = strand?.levels.find(l => l.id === p.id);
+  if (!lesson && !level) return null;
+  let at = '';
+  if (lesson) at = spot ? `card ${spot.card + 1} of ${lesson.cards.length}` : 'at the start';
+  else if (spot?.fix) at = `fixing bars ${spot.hard.map(b => b + 1).join(' and ')}`;
+  else if (spot?.paused) at = level.ear ? `question ${Math.min(8, spot.paused.tries.length + 1)} of 8` : `note ${spot.paused.tries.length + 1} of ${targets(build(spot.source || level.score)).length}`;
+  else at = isLearned(saved, level) ? 'already learned' : `step ${stepOf(saved, level) + 1} of ${level.steps.length}`;
+  const [y, m, d] = p.day.split('-').map(Number);
+  const when = p.day === today() ? 'Earlier today' : p.day === addDays(today(), -1) ? 'Yesterday' : new Date(y, m - 1, d).toLocaleDateString('en', { weekday: 'long', day: 'numeric', month: 'long' });
+  return { ...p, when, text: `${strand && lesson ? `${strand.title}, theory` : strand?.title || 'Theory'}: ${(lesson || level).title}, ${at}` };
+}
+
 // ---------- screens ----------
-function levelScreen(strand, level, { left, onNext, nextLabel, count, onLevel }) {
+function levelScreen(strand, level, { left, onNext, nextLabel, count, onLevel, onWork }) {
   let stop = () => {};
   const root = h('div'), title = h('h1'), clock = h('span', { className: 'clock' });
   const next = num(5, h('button', { onclick: onNext }, nextLabel));
-  const show = l => { stop(); title.textContent = l.title; stop = practice(strand, l, root); };
+  const show = l => { stop(); title.textContent = l.title; stop = practice(strand, l, root, () => onWork?.(l)); };
   root.addEventListener('level', e => (onLevel ? onLevel(e.detail) : show(e.detail)));
   let remaining = left;
   const tick = () => {
@@ -536,11 +606,15 @@ function levelScreen(strand, level, { left, onNext, nextLabel, count, onLevel })
   scrollTo(0, 0);
 }
 
-function lessonScreen(lesson, onEnd) {
+function lessonScreen(lesson, onEnd, onWork) {
   leave();
-  const root = h('div');
-  app.replaceChildren(h('div', { className: 'top' }, h('h1', {}, lesson.title), h('span', { className: 'clock' }, 'Theory')), root);
-  const stop = teach({ h, num, keyboard, onEnd: (finished, slips) => {
+  const root = h('div'), from = saved.spots[lesson.id];
+  const again = from && h('div', { className: 'actions' }, h('span', { className: 'dim' }, `You left off at card ${from.card + 1}.`),
+    h('button', { onclick: () => { delete saved.spots[lesson.id]; lessonScreen(lesson, onEnd, onWork); } }, 'Start the lesson again'));
+  app.replaceChildren(h('div', { className: 'top' }, h('h1', {}, lesson.title), h('span', { className: 'clock' }, 'Theory')), root, again || '');
+  const stop = teach({ h, num, keyboard, from, onCard: (card, slips) => { saved.spots[lesson.id] = { card, slips }; onWork?.(); save(); }, onEnd: (finished, slips) => {
+    delete saved.spots[lesson.id];
+    if (saved.place?.id === lesson.id) saved.place = null;
     saved.lessons[lesson.id] ||= finished ? 'done' : 'skipped';
     if (finished) saved.lessons[lesson.id] = 'done';
     record({ part: 'Theory', title: lesson.title, result: finished ? `Finished, ${slips} slips on the way.` : 'Skipped.' });
@@ -554,30 +628,40 @@ function lessonScreen(lesson, onEnd) {
 
 function session() {
   const day = dayOf(today());
-  const i = strands.findIndex(s => !day.blocks[s.id]);
+  // Go on in the part you were in, even if that was another day, and then take the parts still to do
+  const place = saved.place?.from === 'session' ? saved.place : null, todo = s => !day.blocks[s.id];
+  let i = strands.findIndex(s => s.id === place?.strand && todo(s));
+  if (i < 0) i = strands.findIndex(todo);
   if (i < 0) return home();
   const strand = strands[i];
-  const done = () => { day.blocks[strand.id] = true; save(); leave(); leave = () => {}; session(); };
+  const done = () => { day.blocks[strand.id] = true; saved.place = null; save(); leave(); leave = () => {}; session(); };
   // Start with something due for review, then the level being learned
   const review = strand.id !== 'improvising' && dueReview(saved, strand.levels, today());
   const spent = (day.spent ||= {});
   const total = strand.minutes * 60;
-  const open = (level, label, onNext) => levelScreen(strand, level, { onLevel: () => learn(), left: Math.max(0, total - (spent[strand.id] || 0)), onNext, nextLabel: label, count: () => { spent[strand.id] = (spent[strand.id] || 0) + 1; } });
-  const after = strands[i + 1] ? `Go to ${strands[i + 1].title.toLowerCase()}` : 'Finish for today';
+  const open = (level, label, onNext) => { setPlace('session', strand.id, level.id); levelScreen(strand, level, { onLevel: () => learn(), left: Math.max(0, total - (spent[strand.id] || 0)), onNext, nextLabel: label, count: () => { spent[strand.id] = (spent[strand.id] || 0) + 1; } }); };
+  const following = strands.find((s, k) => k !== i && todo(s));
+  const after = following ? `Go to ${following.title.toLowerCase()}` : 'Finish for today';
   // Theory comes right before the level that needs it, and doesn't use up the time for this part
   const learn = () => {
     leave(); leave = () => {};
     const now = current(saved, strand.levels), [lesson] = lessonsFor(saved, now);
-    if (lesson) lessonScreen(lesson, learn); else open(now, after, done);
+    if (lesson) { setPlace('session', strand.id, lesson.id); lessonScreen(lesson, learn); } else open(now, after, done);
   };
-  if (review && review !== current(saved, strand.levels)) open(review, 'Go to today’s level', learn);
+  const past = place?.strand === strand.id && place.id !== review?.id; // already beyond the review
+  if (review && !past && review !== current(saved, strand.levels)) open(review, 'Go to today’s level', learn);
   else learn();
 }
 
 function home() {
   leave(); leave = () => {};
   const day = saved.days[today()], blocks = day?.blocks || {};
-  const finished = strands.every(s => blocks[s.id]), begun = strands.some(s => blocks[s.id]);
+  const finished = strands.every(s => blocks[s.id]), begun = strands.some(s => blocks[s.id] || day?.spent?.[s.id]);
+  const place = whereLeft();
+  const plan = () => { saved.place = null; if (finished) { day.blocks = {}; day.spent = {}; } save(); piano.wake(); go('#session'); };
+  const planLabel = finished ? 'Practise another round' : begun ? 'Continue today’s practice' : 'Start today’s practice';
+  const other = place && (place.from === 'level' || place.day !== today()); // somewhere outside today's practice
+  const minutes = s => { const used = day?.spent?.[s.id]; return used ? `${Math.max(0, Math.ceil((s.minutes * 60 - used) / 60))} min left` : `${s.minutes} min`; };
   const week = Array.from({ length: 7 }, (_, i) => addDays(today(), i - 6));
   const total = strands.reduce((a, s) => a + s.minutes, 0);
   // A lesson several parts need is counted once, where it will come up
@@ -591,16 +675,19 @@ function home() {
   app.replaceChildren(...[
     h('h1', {}, finished ? 'Done for today' : 'Today’s practice'),
     h('p', { className: 'dim' }, finished ? `You practised for ${Math.round(day.seconds / 60)} minutes. Anything more is a bonus.` : `${total} minutes in five parts. Stop between parts if you need to, and it will pick up where you left off.`),
+    place ? h('div', { className: 'left' }, h('p', {}, h('strong', {}, 'Where you left off')), h('p', {}, place.text), h('p', { className: 'dim' }, place.when)) : null,
     h('ul', { className: 'rows' }, ...strands.map(s => h('li', {},
       h('strong', {}, s.title), h('span', {}, `${current(saved, s.levels).title}`, h('div', { className: 'dim' }, theory(s) || s.why)),
-      blocks[s.id] ? h('span', { className: 'end ok' }, 'Done') : h('span', { className: 'end' }, `${s.minutes} min`)))),
+      blocks[s.id] ? h('span', { className: 'end ok' }, 'Done') : h('span', { className: 'end' }, minutes(s))))),
     h('div', { className: 'actions' },
-      !connected() ? button : finished
-        ? num(1, h('button', { className: 'main', onclick: () => { day.blocks = {}; day.spent = {}; save(); go('#session'); } }, 'Practise another round'))
-        : num(1, h('button', { className: 'main', onclick: () => { piano.wake(); go('#session'); } }, begun ? 'Continue' : 'Start practice')),
+      !connected() ? button : place
+        ? num(1, h('button', { className: 'main', onclick: () => { piano.wake(); go(place.from === 'level' ? `#level/${place.id}` : '#session'); } }, 'Continue where you left off'))
+        : num(1, h('button', { className: 'main', onclick: plan }, planLabel)),
+      connected() && other ? num(4, h('button', { onclick: plan }, planLabel)) : '',
       num(2, h('button', { onclick: () => go('#levels') }, 'All levels')),
       Object.keys(tapes).length ? num(3, h('button', { onclick: () => go('#feedback') }, 'Get AI feedback')) : ''),
     connected() ? null : problem,
+    awakeNote,
     h('h2', {}, 'Last seven days, in minutes'),
     h('div', { className: 'week' }, ...week.map(k => {
       const [y, m, d] = k.split('-').map(Number), min = Math.round(seconds(k) / 60);
@@ -725,14 +812,19 @@ function route() {
   if (name === 'feedback') return feedback(id);
   if (name === 'level') {
     const lesson = lessons.find(l => l.id === id);
-    if (lesson) return lessonScreen(lesson, () => go('#levels'));
+    if (lesson) return lessonScreen(lesson, () => go('#levels'), () => setPlace('level', null, lesson.id));
     const s = strands.find(x => x.levels.some(l => l.id === id));
-    if (s) return levelScreen(s, s.levels.find(l => l.id === id), { onNext: () => go('#levels'), nextLabel: 'Back to all levels' });
+    if (s) return levelScreen(s, s.levels.find(l => l.id === id), {
+      onWork: l => setPlace('level', s.id, l.id), nextLabel: 'Back to all levels',
+      onNext: () => { if (saved.place?.from === 'level') saved.place = null; go('#levels'); },
+    });
   }
   home();
 }
 addEventListener('hashchange', route);
 addEventListener('pagehide', () => leave());
+// Coming back to a page the browser had put aside: open the same screen again
+addEventListener('pageshow', e => { if (e.persisted) route(); });
 piano.state.onchange();
 piano.reconnect();
 route();

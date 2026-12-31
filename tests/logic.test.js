@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { build, generate, midi, targets, echoes, whereIs, noteName } from '../js/music.js';
 import { strands, reading, technique, pieces, ear, chordNotes } from '../js/levels.js';
 import { lessons, lessonsFor } from '../js/lessons.js';
-import { scoreTimed, soundingTimes, mistakes, pedalling, dynamics, weakFinger, scoreWaiting, hardBar, nextMove } from '../js/scoring.js';
+import { scoreTimed, soundingTimes, mistakes, pedalling, dynamics, weakFinger, scoreWaiting, hardBar, nextMove, isWrongKey, strayKeys } from '../js/scoring.js';
 import { playedTempo, timedDetail, buildReport } from '../js/report.js';
 import { fresh, applyResult, current, dueReview, addDays, playing, canSlow, slower, startFix, fixTempo, fixResult, guide } from '../js/progress.js';
 
@@ -294,4 +294,18 @@ test('inversions come before the pieces and ear levels that build on them', () =
   assert.equal(order.indexOf('e-inversions'), order.indexOf('e-chords') + 1);
   const s = fresh();
   assert.deepEqual(lessonsFor(s, pieces.find(p => p.id === 'p-close')).map(l => l.id), ['l-chords', 'l-minor', 'l-inversions', 'l-symbols']);
+});
+test('a wrong key is told apart from a right key at the wrong moment', () => {
+  const beat = 1000, expected = [60, 62, 64].map((m, i) => ({ midi: m, t: i * beat }));
+  assert.equal(isWrongKey(expected, 62, 1050, beat), false);
+  assert.equal(isWrongKey(expected, 62, 1480, beat), false); // late, but still the right key
+  assert.equal(isWrongKey(expected, 61, 1050, beat), true);
+  assert.equal(isWrongKey(expected, 64, 1050, beat), true);  // the next note, a whole beat too soon
+  const eighths = [60, 62].map((m, i) => ({ midi: m, t: i * 500 }));
+  assert.equal(isWrongKey(eighths, 62, 0, beat), true);
+  const kinds = presses => strayKeys(expected, scoreTimed(expected, presses.map(([midi, t]) => ({ midi, t, v: 60 })), beat)).map(s => [s.index, s.midi, s.kind]);
+  assert.deepEqual(kinds([[60, 0], [62, 1000], [64, 2000]]), []);
+  assert.deepEqual(kinds([[60, 0], [63, 1010], [64, 2000]]), [[1, 63, 'wrong']]);
+  assert.deepEqual(kinds([[60, 0], [62, 1450], [64, 2000]]), [[1, 62, 'late']]);
+  assert.deepEqual(kinds([[60, 0], [62, 1000], [62, 1300], [64, 2000]]), [[1, 62, 'twice']]);
 });

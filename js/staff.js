@@ -1,3 +1,5 @@
+import { noteName } from './music.js';
+
 const VF = () => window.Vex.Flow;
 const INK = '#1d2024';
 
@@ -101,9 +103,30 @@ export function draw(box, built, { fingers = 'all' } = {}) {
   const pointer = document.createElementNS('http://www.w3.org/2000/svg', 'g');
   pointer.setAttribute('class', 'pointer');
   shade.after(pointer);
+  // Keys you played that aren't in the music: a cross where that note would be written, with its name
+  const flags = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+  flags.setAttribute('class', 'flags');
+  svg.append(flags);
+  const height = (n, name) => 'CDEFGAB'.indexOf(name[0]) + 7 * Math.floor(n / 12);
   return {
+    flag(ev, midi, kind = 'wrong') {
+      // The path alone, because the notehead's group also holds the finger number
+      const head = els.get(ev)?.querySelector('.vf-notehead path')?.getBBox(), b = boxes[ev.bar];
+      if (!head) return;
+      const y0 = head.y + head.height / 2, right = head.x + head.width;
+      if (kind !== 'wrong') {
+        flags.insertAdjacentHTML('beforeend', `<text class="timing" x="${head.x + head.width / 2}" y="${y0 + 24}">${kind}</text>`);
+        return;
+      }
+      const name = noteName(midi, built.key), low = ev.midis[0];
+      // Half a line space for every step up or down, kept inside the bar's own area
+      const up = height(midi, name) - height(low, noteName(low, built.key));
+      const y = Math.max(b.y + 4, Math.min(b.y + b.h - 8, y0 - up * 5)), x = right + 8;
+      flags.insertAdjacentHTML('beforeend', `<path d="M${x - 5} ${y - 5}l10 10m0 -10l-10 10"/><text x="${x}" y="${midi > low ? y - 9 : y + 21}">${name}</text>`);
+    },
+    unflag() { flags.innerHTML = ''; },
     mark(ev, cls) { const el = els.get(ev); if (el) { el.classList.remove('good', 'bad', 'off', 'now', 'past'); if (cls) el.classList.add(cls); } },
-    clear() { els.forEach(el => el?.classList.remove('good', 'bad', 'off', 'now', 'past')); pointer.innerHTML = ''; },
+    clear() { els.forEach(el => el?.classList.remove('good', 'bad', 'off', 'now', 'past')); pointer.innerHTML = ''; flags.innerHTML = ''; },
     point(evs, scroll = true) {
       pointer.innerHTML = '';
       if (!evs) return;
